@@ -29,6 +29,7 @@ const DEFAULTS = Object.freeze({
   reopenLast: 30, // seconds; 0 is off
   checkUpdates: true, // ask GitHub once a day whether there is a newer release
   panelHeight: 'standard', // the conversation panel: 560px, or the screen's height
+  closeOnBlur: false, // off: the panel stays when you click elsewhere, until Esc, ✕ or the disc
 });
 
 // Keys whose value is one of a list rather than a boolean.

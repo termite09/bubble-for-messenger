@@ -3,13 +3,12 @@
 ## Unreleased
 
 ### Changed
-- **A chat you are in stays open.** Once you have typed (or pasted, or dropped a file) in the
-  panel, a click on another app no longer puts it away — so you can drag a photo in from Finder,
-  copy something from another app, or glance away mid-conversation. A quick look still goes
-  away on a click elsewhere. The panel's new pin keeps it open across chats until you unpin it.
+- **The panel stays open when you click elsewhere**, so you can drag a photo in from Finder,
+  copy something from another app, or glance away mid-conversation. Put it away with **Esc**,
+  its **✕**, or a click on the bubble. *Close when you click elsewhere* (Settings → Panel) brings
+  back the old way; with it on, a chat you have typed in still stays.
 - **The panel has its own controls**: on a chat, while the pointer is over it, a small pill
-  under the header — ↗ open the chat on messenger.com in your browser, the keep-open pin, and
-  ✕ to put it away. **Esc** puts it away too (unless one of Messenger's menus or dialogs is open).
+  under the header — ↗ open the chat on messenger.com in your browser, and ✕ to put it away. **Esc** puts it away too (unless one of Messenger's menus or dialogs is open).
 - **More of Messenger in the panel**: the chat's information (search, mute, shared photos and
   files), the call buttons and the scrollbars are no longer hidden.
 - **Messages in other chats get their banner.** One that lands while you are in another chat,

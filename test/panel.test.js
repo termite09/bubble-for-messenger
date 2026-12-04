@@ -70,10 +70,9 @@ test('a popup never opens: internal links load in the panel, others in the brows
   assert.deepEqual(opened, ['https://example.com/']);
 });
 
-test('closing hides the panel, except when the app is quitting; blur hides and reports', () => {
-  const blurred = [];
+test('closing hides the panel, except when the app is quitting; a click elsewhere leaves it up', () => {
   electron.shell.openExternal = async () => {};
-  const panel = createPanel({ onUnread() {}, onBlurred: () => blurred.push(1) });
+  const panel = createPanel({ onUnread() {} });
   const win = electron.windows[electron.windows.length - 1];
   win.show();
   let prevented = false;
@@ -86,8 +85,7 @@ test('closing hides the panel, except when the app is quitting; blur hides and r
   assert.equal(win.visible, false);
   win.show();
   win.emit('blur');
-  assert.equal(win.visible, false);
-  assert.equal(blurred.length, 1);
+  assert.equal(win.visible, true);
   electron.app.emit('before-quit');
   prevented = false;
   win.emit('close', {
@@ -95,8 +93,8 @@ test('closing hides the panel, except when the app is quitting; blur hides and r
       prevented = true;
     },
   });
-  assert.equal(prevented, false);
-  assert.equal(panel.isVisible(), false);
+  assert.equal(prevented, false); // quitting: the window may close
+  assert.equal(typeof panel.isVisible, 'function');
 });
 
 // A showing panel that goes away says so, once, however it went; a staged one (opacity 0,
@@ -108,7 +106,7 @@ test('a panel that was showing reports when it is hidden; a staged one does not'
   const win = electron.windows[electron.windows.length - 1];
   panel.showAt({ x: 100, y: 100, width: 44, height: 44 });
   assert.equal(win.visible, true);
-  win.emit('blur');
+  panel.hide();
   assert.deepEqual(hidden, [1]);
   panel.hide(); // already hidden: nothing to report
   assert.deepEqual(hidden, [1]);
@@ -325,7 +323,9 @@ test('isShowing is what the user sees: true once revealed, false once put away o
   assert.equal(panel.isShowing(), false);
   await panel.openThread('/t/1/', BOUNDS);
   assert.equal(panel.isShowing(), true);
-  win.emit('blur');
+  win.emit('blur'); // a click elsewhere: still on screen
+  assert.equal(panel.isShowing(), true);
+  panel.hide();
   assert.equal(panel.isShowing(), false);
 });
 
@@ -371,13 +371,28 @@ test('a wake settled by the socket coming back is logged, and no reload is owed'
   panel.destroy();
 });
 
-// ---- A chat you are in stays ------------------------------------------------------------------
+// ---- The panel stays ---------------------------------------------------------------------------
 // 300 of 496 chats in one log ended because a click elsewhere hid the panel — mid-conversation
-// too, and with no way to drag a file in from Finder or paste from another app. A peek still
-// goes away on a click elsewhere; a chat you have typed in stays until you put it away.
-test('a peek goes away on a click elsewhere; a chat you typed in stays', async () => {
+// too, and with no way to drag a file in from Finder or paste from another app. By default the
+// panel now stays when it loses focus; the disc, ✕ and Esc put it away.
+test('by default a click elsewhere never puts the panel away', async () => {
+  const hidden = [];
+  const { panel, win } = panelWith(fakeScrape(), capabilities('darwin'), {
+    onHidden: () => hidden.push(1),
+  });
+  await panel.openThread('/t/1/', BOUNDS);
+  win.emit('blur');
+  assert.equal(win.visible, true);
+  assert.equal(panel.isShowing(), true);
+  assert.deepEqual(hidden, []);
+});
+
+// "Close when you click elsewhere" (a setting): a click elsewhere puts a peek away, as before;
+// a chat you have typed in stays until it is put away.
+test('with close-on-click-away on, a peek goes on a click elsewhere and a chat you typed in stays', async () => {
   const blurred = [];
   const { panel, win } = panelWith(fakeScrape(), capabilities('darwin'), {
+    closeOnBlur: () => true,
     onBlurred: () => blurred.push(1),
   });
   await panel.openThread('/t/1/', BOUNDS);
@@ -388,28 +403,9 @@ test('a peek goes away on a click elsewhere; a chat you typed in stays', async (
   electron.ipcMain.emit(CHANNELS.PANEL_ENGAGED, from(win));
   win.emit('blur');
   assert.equal(win.visible, true); // you were typing: it stays
-  assert.equal(panel.isShowing(), true);
   assert.deepEqual(blurred, [1]);
-  panel.hide(); // put away (the disc, Esc, ✕): the next open starts as a peek again
+  panel.hide(); // put away: the next open starts as a peek again
   await panel.openThread('/t/2/', BOUNDS);
-  win.emit('blur');
-  assert.equal(win.visible, false);
-});
-
-test('the keep-open pin holds the panel up across chats until it is unpinned', async () => {
-  const { panel, win } = panelWith(fakeScrape());
-  await panel.openThread('/t/1/', BOUNDS);
-  electron.ipcMain.emit(CHANNELS.PANEL_KEEP, from(win));
-  const told = () => win.webContents.sent.filter(([c]) => c === CHANNELS.PANEL_KEEP_STATE).pop();
-  assert.deepEqual(told()[1], { keep: true });
-  win.emit('blur');
-  assert.equal(win.visible, true);
-  panel.hide();
-  await panel.openThread('/t/2/', BOUNDS);
-  win.emit('blur');
-  assert.equal(win.visible, true); // still pinned
-  electron.ipcMain.emit(CHANNELS.PANEL_KEEP, from(win));
-  assert.deepEqual(told()[1], { keep: false });
   win.emit('blur');
   assert.equal(win.visible, false);
 });

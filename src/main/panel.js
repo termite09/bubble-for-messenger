@@ -52,8 +52,8 @@ const noLog = { debug() {}, info() {}, warn() {}, error() {} };
 // One panel per site (lib/sites; Messenger by default): a hidden window on the site's inbox.
 // `onShown` fires once the panel is actually visible to the user (not merely staged at opacity
 // 0), so the bubble can dock the open chat's avatar beside it at the right moment. `onBlurred`
-// fires when the panel put itself away because it lost focus (the user went elsewhere);
-// `onHidden` whenever a showing panel goes away, for whatever reason.
+// fires when the panel put itself away because it lost focus (closeOnBlur on, the user went
+// elsewhere); `onHidden` whenever a showing panel goes away, for whatever reason.
 function createPanel({
   site = MESSENGER,
   onUnread,
@@ -66,6 +66,7 @@ function createPanel({
   onPin = () => {},
   onCloseRequest = () => {},
   panelHeight = () => 'standard',
+  closeOnBlur = () => false,
   overFullscreen = true,
   log = noLog,
   scrape = require('./scrape'),
@@ -99,12 +100,12 @@ function createPanel({
 
   // Put away, and say so if it was showing (a staged panel at opacity 0 is not "showing").
   let showing = false;
-  // A chat you are in stays: once you have typed in the panel (`engaged`, until it is put
-  // away), or while the keep-open pin is on (`keep`, until it is unpinned), a click elsewhere
-  // leaves it up — to drag a file in, paste from another app, or glance away mid-conversation.
-  // A peek still goes away on a click elsewhere. The disc, Esc and ✕ always put it away.
+  // Losing focus: by default the panel stays — to drag a file in from Finder, paste from
+  // another app, or glance away mid-conversation (hiding ended 300 of 496 chats in one log).
+  // With "Close when you click elsewhere" on, a peek goes away as it used to, but a chat you
+  // have typed, pasted or dropped something in (`engaged`, until it is put away) stays. The
+  // disc, ✕ and Esc always put it away.
   let engaged = false;
-  let keep = false;
   function hide() {
     win.hide();
     engaged = false;
@@ -113,20 +114,13 @@ function createPanel({
     onHidden();
   }
   win.on('blur', () => {
-    log.debug('panel blur', { showing, engaged, keep });
-    if (showing && (engaged || keep)) return;
+    log.debug('panel blur', { showing, engaged });
+    if (!closeOnBlur() || (showing && engaged)) return;
     hide();
     onBlurred();
   });
-  const sendKeep = () => {
-    if (!win.isDestroyed()) win.webContents.send(CHANNELS.PANEL_KEEP_STATE, { keep });
-  };
   ipcFor(win).on(CHANNELS.PANEL_ENGAGED, () => {
     if (showing) engaged = true;
-  });
-  ipcFor(win).on(CHANNELS.PANEL_KEEP, () => {
-    keep = !keep;
-    sendKeep();
   });
   ipcFor(win).on(CHANNELS.PANEL_CLOSE, () => onCloseRequest());
   // ↗: the chat (or the inbox) on messenger.com, in the browser.
@@ -258,8 +252,7 @@ function createPanel({
       loadFailed = false;
       return;
     }
-    sendPinState(); // a fresh preload knows no pins, nor whether the panel is kept open
-    sendKeep();
+    sendPinState(); // a fresh preload knows no pins
     scrape.setFrame(win.webContents, true);
     scrape.setCompact(win.webContents, compact);
     applyTheme();

@@ -22,6 +22,7 @@ function createAccount({
   onPin = () => {},
   onCloseRequest = () => {},
   panelHeight = () => 'standard',
+  closeOnBlur = () => false,
   createPanel = createRealPanel,
   fetchAvatar = fetchRealAvatar,
 }) {
@@ -48,6 +49,7 @@ function createAccount({
       onStatus(s);
     },
     onShown,
+    // Put away by a click elsewhere (close-on-click-away on): its chat is remembered.
     onBlurred: () => {
       close();
       onBlurred();
@@ -56,6 +58,7 @@ function createAccount({
     onNavigated: (url) => navigated(url),
     onCloseRequest,
     panelHeight,
+    closeOnBlur,
     // The panel's pin button on an inbox row: that row as the page read it (a handle of
     // this site's, a name). Main keeps the pins.
     onPin: (row) => {

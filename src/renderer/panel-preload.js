@@ -265,7 +265,7 @@ new MutationObserver(() => {
 
 // ---- The panel's own controls -----------------------------------------------------------------
 // On a chat, while the pointer is over the panel: ↗ the chat on messenger.com in the browser,
-// the pin that keeps the panel up when you click elsewhere, and ✕ to put it away (Esc too,
+// and ✕ to put it away (Esc too,
 // unless one of Messenger's own menus or dialogs is open — Esc is theirs then). Drawn by the app
 // like the row pin button above, in its colours; hung just under Messenger's chat header, found
 // by its information button, so it never covers the header's own controls.
@@ -278,7 +278,6 @@ const CTRL_CSS =
   '#mb-controls button{width:26px;height:26px;border:0;border-radius:13px;padding:0;margin:0;' +
   'background:transparent;color:#98989d;display:flex;align-items:center;justify-content:center;cursor:default}' +
   '#mb-controls button:hover{background:#2c2c2e;color:#f5f5f7}' +
-  '#mb-controls button.on{background:#f5f5f7;color:#1c1c1e}' +
   '#mb-controls svg{width:12px;height:12px;display:block}' +
   '@media (prefers-reduced-motion: reduce){#mb-controls{transition:none}}';
 const STROKE =
@@ -290,17 +289,11 @@ const CTRL_BUTTONS = [
     `<svg viewBox="0 0 12 12" aria-hidden="true"><path ${STROKE} d="M5 2.5H2.5v7h7V7M7 2.5h2.5V5M9.5 2.5 5.5 6.5"/></svg>`,
   ],
   [
-    'keep',
-    'Keep open when you click elsewhere',
-    PIN_SVG.replace('<svg', '<svg fill="currentColor"'),
-  ],
-  [
     'close',
     'Close (Esc)',
     `<svg viewBox="0 0 12 12" aria-hidden="true"><path ${STROKE} d="M3 3l6 6M9 3l-6 6"/></svg>`,
   ],
 ];
-let kept = false;
 
 function controls() {
   let box = document.getElementById(CTRL_ID);
@@ -321,9 +314,7 @@ function controls() {
     btn.innerHTML = svg;
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      ipcRenderer.send(
-        { browser: 'panel:browser', keep: 'panel:keep', close: 'panel:close' }[name],
-      );
+      ipcRenderer.send(name === 'browser' ? 'panel:browser' : 'panel:close');
     });
     box.appendChild(btn);
   }
@@ -339,21 +330,14 @@ function drawControls() {
   const on = Boolean(r && r.height > 0 && r.bottom > 0);
   box.classList.toggle('show', on);
   if (on) box.style.top = Math.round(r.bottom + 10) + 'px';
-  const keepBtn = box.querySelector('[data-control="keep"]');
-  keepBtn.classList.toggle('on', kept);
-  keepBtn.setAttribute('aria-pressed', String(kept));
 }
-ipcRenderer.on('panel:keep-state', (_event, state) => {
-  kept = Boolean(state && state.keep);
-  drawControls();
-});
 document.addEventListener('mouseover', () => drawControls(), true);
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) drawControls();
 });
 
-// Typing, pasting or dropping something into the chat makes it one you are in: main keeps the
-// panel up on a click elsewhere until it is put away. Said at most every two seconds.
+// Typing, pasting or dropping something into the chat makes it one you are in: with "Close when
+// you click elsewhere" on, main keeps the panel up on a click elsewhere until it is put away. Said at most every two seconds.
 let engagedAt = 0;
 function engaged() {
   const now = Date.now();

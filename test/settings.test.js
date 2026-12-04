@@ -28,6 +28,7 @@ test('defaults are what the spec says', () => {
     reopenLast: 30,
     checkUpdates: true,
     panelHeight: 'standard',
+    closeOnBlur: false, // the panel stays when you click elsewhere
   });
   assert.deepEqual(REOPEN_SECONDS, [0, 15, 30, 60, 300]);
   assert.deepEqual(THEMES, ['system', 'light', 'dark']);

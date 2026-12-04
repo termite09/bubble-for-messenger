@@ -184,14 +184,6 @@ function createPlatform(site) {
       }
       syncSound();
     },
-    // The panel put itself away (the user went elsewhere): the stack folds with it, its open
-    // chat is remembered by the account, and the ring comes off its head.
-    onBlurred: () => {
-      log.debug('panel blurred');
-      if (bubble) bubble.collapse();
-      syncActive();
-      syncSound();
-    },
     onHidden: () => {
       if (bubble) bubble.setPanelFocused(false);
       syncSound();
@@ -205,6 +197,15 @@ function createPlatform(site) {
       putAway('panel');
     },
     panelHeight: () => settings.panelHeight,
+    closeOnBlur: () => settings.closeOnBlur,
+    // Put away by a click elsewhere (close-on-click-away on): the stack folds with it, its
+    // open chat is remembered by the account, and the ring comes off its head.
+    onBlurred: () => {
+      log.debug('panel blurred');
+      if (bubble) bubble.collapse();
+      syncActive();
+      syncSound();
+    },
   });
   account = made;
   return made;
