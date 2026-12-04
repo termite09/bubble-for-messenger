@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v3.2.0 (2026-12-04) — Bubble for Messenger
 
 ### Changed
 - **The panel stays open when you click elsewhere**, so you can drag a photo in from Finder,
@@ -8,7 +8,8 @@
   its **✕**, or a click on the bubble. *Close when you click elsewhere* (Settings → Panel) brings
   back the old way; with it on, a chat you have typed in still stays.
 - **The panel has its own controls**: on a chat, while the pointer is over it, a small pill
-  under the header — ↗ open the chat on messenger.com in your browser, and ✕ to put it away. **Esc** puts it away too (unless one of Messenger's menus or dialogs is open).
+  under the header — ↗ open the chat on messenger.com in your browser, and ✕ to put it away.
+  **Esc** puts it away too (unless one of Messenger's menus or dialogs is open).
 - **More of Messenger in the panel**: the chat's information (search, mute, shared photos and
   files), the call buttons and the scrollbars are no longer hidden.
 - **Messages in other chats get their banner.** One that lands while you are in another chat,
