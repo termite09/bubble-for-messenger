@@ -23,7 +23,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # Pinned, not macos-latest: GitHub moved that label to macOS 26 (Nov 2026), and from then
+          # on no release build was given a machine — 15 minutes queued, then cancelled, every
+          # time (3.1.1 and 3.2.0 were built by hand). macos-15 is Apple Silicon, like the DMG,
+          # and supported until November 2027.
+          - os: macos-15
             target: --mac
             name: mac
           - os: windows-latest
