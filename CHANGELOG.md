@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v3.3.0 (2027-01-01) — Bubble for Messenger
 
 ### New
 - **The ✕ hides the bubble instead of quitting.** Drag the bubble there and it is gone until the
