@@ -18,7 +18,7 @@ contextBridge.exposeInMainWorld('bubbleApi', {
   replyFocus: (on) => ipcRenderer.send('bubble:reply-focus', Boolean(on)),
   bannerExtra: (px) => ipcRenderer.send('bubble:banner-extra', px),
   sendReply: (href, text) => ipcRenderer.send('bubble:reply', href, text),
-  onReplyResult: (cb) => ipcRenderer.on('bubble:reply-result', (_event, ok) => cb(ok)),
+  onReplyResult: (cb) => ipcRenderer.on('bubble:reply-result', (_event, outcome) => cb(outcome)),
   onSettings: (cb) => ipcRenderer.on('bubble:settings', (_event, s) => cb(s)),
   state: () => ipcRenderer.invoke('bubble:state'),
   onStatus: (cb) => ipcRenderer.on('bubble:status', (_event, st) => cb(st)),

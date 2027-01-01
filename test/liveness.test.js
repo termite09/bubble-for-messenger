@@ -141,3 +141,26 @@ test('a socket that opened before the wake (a dark wake, say) does not excuse it
   ]);
   assert.deepEqual(decide(s, { ...up, now: 60 * MIN + 1 }), { reload: true, reason: 'resume' });
 });
+
+// The panel stays open by default (v3.2.0), so "never while it shows" left an open panel dead
+// after a night's sleep. Idle — nobody typing, no draft — it is brought back too.
+test('a showing panel left idle reloads for a lost connection, after a grace', () => {
+  const s = play([
+    ['loaded', 0],
+    ['resume', 60 * MIN],
+  ]);
+  const open = { visible: true, idle: true, online: true };
+  assert.equal(decide(s, { ...open, now: 60 * MIN + 30 * 1000 }).reload, false); // may reconnect yet
+  assert.deepEqual(decide(s, { ...open, focused: true, now: 62 * MIN }), {
+    reload: true,
+    reason: 'resume',
+  });
+  assert.equal(decide(s, { ...open, idle: false, now: 62 * MIN }).reload, false);
+});
+
+test('mere quiet does not reload a showing panel the user is in', () => {
+  const s = play([['loaded', 0]]);
+  const open = { visible: true, idle: true, online: true, now: STALE_MS + 1 };
+  assert.equal(decide(s, { ...open, focused: true }).reload, false);
+  assert.equal(decide(s, { ...open, focused: false }).reason, 'stale');
+});

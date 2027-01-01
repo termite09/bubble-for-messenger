@@ -38,3 +38,12 @@ test('the bubble page loads the queue before its own script', () => {
   const queue = html.indexOf('<script src="banner-queue.js">');
   assert.ok(queue > 0 && queue < html.indexOf('<script src="bubble-renderer.js">'));
 });
+
+// Four seconds is a glance; six lines take longer to read.
+test('a banner stays as long as its message takes to read, within reason', () => {
+  const { bannerTime } = require('../src/renderer/banner-queue');
+  assert.equal(bannerTime('ok'), 4000);
+  assert.equal(bannerTime(''), 4000);
+  assert.equal(bannerTime('x'.repeat(100)), 7000);
+  assert.equal(bannerTime('x'.repeat(1000)), 10000);
+});

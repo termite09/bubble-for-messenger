@@ -88,3 +88,20 @@ test('fetchAvatar caches by picture path across signature changes, and forgets f
   await fetchAvatar(failing, 'https://scontent.xx.fbcdn.net/v/t39/pic2.jpg', () => t + 61_000);
   assert.equal(fetches, 3); // after it: retried
 });
+
+// Only the CDN's own files are named by their path. Elsewhere the query says whose picture it
+// is, and dropping it gave everyone the first one fetched.
+test('pictures told apart only by their query are not mixed up', async () => {
+  const ses = {
+    fetch: async (url) => ({
+      ok: true,
+      headers: { get: (k) => (k === 'content-type' ? 'image/webp' : null) },
+      arrayBuffer: async () => Buffer.from(url),
+    }),
+  };
+  for (const base of [
+    'https://www.facebook.com/pic/?id=',
+    'https://external.xx.fbcdn.net/e.php?u=',
+  ])
+    assert.notEqual(await fetchAvatar(ses, base + 'ann'), await fetchAvatar(ses, base + 'bob'));
+});

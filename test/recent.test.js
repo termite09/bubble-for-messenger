@@ -248,3 +248,25 @@ test('normalizeRows caps the length of what it keeps', () => {
   assert.equal(row.preview.length, 1000);
   assert.equal(row.avatarUrl.length, 2048);
 });
+
+test("a group row keeps its second face; a person's row has none", () => {
+  const { normalizeRows } = require('../src/lib/recent');
+  const base = { name: 'Trip', avatarUrl: 'a', unread: false, preview: '', time: '' };
+  const [group, one] = normalizeRows([
+    { ...base, href: '/t/1/', avatarUrl2: 'b' },
+    { ...base, href: '/t/2/', avatarUrl2: null },
+  ]);
+  assert.equal(group.avatarUrl2, 'b');
+  assert.equal('avatarUrl2' in one, false);
+});
+
+test('a muted row stays muted through normalising', () => {
+  const { normalizeRows } = require('../src/lib/recent');
+  const base = { name: 'Trip', avatarUrl: null, unread: false, preview: '', time: '' };
+  const [muted, loud] = normalizeRows([
+    { ...base, href: '/t/1/', muted: true },
+    { ...base, href: '/t/2/', muted: false },
+  ]);
+  assert.equal(muted.muted, true);
+  assert.equal('muted' in loud, false);
+});

@@ -22,4 +22,17 @@ function signedOut(url) {
   }
 }
 
-module.exports = { connectionState, signedOut };
+// The pages of a login in progress: those, and the steps between (a code, a captcha, a lost
+// password). Whatever brings the panel up must leave them alone.
+const SIGNING_IN_PATH =
+  /^\/(login|checkpoint|two_step_verification|two_factor|auth_platform|recover)(\/|\.php|$)/;
+function signingIn(url) {
+  try {
+    const u = new URL(url);
+    return isMetaHost(u.hostname) && SIGNING_IN_PATH.test(u.pathname);
+  } catch (e) {
+    return false;
+  }
+}
+
+module.exports = { connectionState, signedOut, signingIn };

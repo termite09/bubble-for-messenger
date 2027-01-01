@@ -3,11 +3,14 @@ const path = require('path');
 const fs = require('fs');
 const { createBubble } = require('./bubble');
 const { createAccount } = require('./account');
+const { createStack } = require('./stack');
+const { createQuiet } = require('./quiet');
+const { inAnHour, untilMorning } = require('../lib/pause');
 const { createDismissTarget } = require('./dismiss');
 const { createSettingsWindow } = require('./settings-window');
 const { LIMIT: RECENT_LIMIT, MAX_PINS, platformOfHref } = require('../lib/recent');
 const { MESSENGER, discState } = require('../lib/sites');
-const { pickUnread } = require('../lib/chats');
+const { pickUnread, pinOf } = require('../lib/chats');
 const { installedByHomebrew, HOMEBREW_UPGRADE, HOMEBREW_TRUST } = require('../lib/install');
 const { shouldPersistCookie, persistentCookie } = require('../lib/cookies');
 const { isTelemetryUrl } = require('../lib/telemetry');
@@ -153,6 +156,30 @@ function pushDisc() {
 // The open conversation's head reads as active in the stack.
 const syncActive = () => bubble && bubble.setActive(current().chats().activeHref);
 
+// What the disc says about itself: Messenger's reach, and a pause.
+let wasSignedOut = false;
+function pushStatus() {
+  if (bubble && account)
+    bubble.setStatus({
+      ...account.status(),
+      pausedUntil: quiet.isPaused() ? settings.pausedUntil : 0,
+    });
+}
+
+// Banners, a pause on them, and a bubble put away with the ✕ (main/quiet).
+const quiet = createQuiet({
+  pausedUntil: () => settings.pausedUntil,
+  setPausedUntil: (t) => store.patch({ pausedUntil: t }),
+  bannersOn: () => settings.banner,
+  isAway: () => bubble.isAway(),
+  comeBack: () => bubble.comeBack(),
+  showBanner: (item) => bubble.landed(settings.bannerPreview ? item : { ...item, preview: '' }),
+  onChange: () => {
+    pushStatus();
+    syncSound();
+  },
+});
+
 function createPlatform(site) {
   const made = createAccount({
     site,
@@ -162,13 +189,16 @@ function createPlatform(site) {
     patchPins: (pins) => store.patch({ pins }),
     onUnread: () => pushDisc(),
     onStatus: (status) => {
-      if (bubble) bubble.setStatus(status);
+      const signedOut = status.signedOut && !wasSignedOut;
+      wasSignedOut = status.signedOut;
+      pushStatus();
+      // Signed out, no message would ever bring a hidden bubble back to say so.
+      if (signedOut && bubble) bubble.comeBack();
     },
     // Every landing goes to the page: one that arrives while the stack is up waits there and
     // gets its banner once the stack is put away.
     onLanded: (item) => {
-      if (!bubble || !settings.banner) return;
-      bubble.landed(settings.bannerPreview ? item : { ...item, preview: '' });
+      if (bubble) quiet.landed(item);
     },
     onChanged: ({ displayChanged }) => {
       if (!bubble) return;
@@ -202,6 +232,7 @@ function createPlatform(site) {
     // open chat is remembered by the account, and the ring comes off its head.
     onBlurred: () => {
       log.debug('panel blurred');
+      stack.closed();
       if (bubble) bubble.collapse();
       syncActive();
       syncSound();
@@ -214,15 +245,22 @@ function createPlatform(site) {
 // The stack is folding (or folded): the open chat is remembered for a while and put away.
 function putAway(by) {
   log.debug('stack closed', { by });
+  stack.closed();
   current().close();
   syncActive();
   current().hide();
   syncSound();
 }
 
+const stack = createStack({
+  items: () => current().stackItems(),
+  expand: (items, animate) => bubble.expand(items, animate),
+  isExpanded: () => bubble.isExpanded(),
+});
 async function showStack(animate = true) {
-  bubble.expand(await current().stackItems(), animate);
+  const shown = await stack.show(animate);
   syncSound();
+  return shown;
 }
 
 // Messenger plays its own sound when a message arrives. While the stack is up or the panel is
@@ -230,8 +268,8 @@ async function showStack(animate = true) {
 // sound is for when Bubble is put away.
 function syncSound() {
   if (!bubble) return;
-  const quiet = bubble.isExpanded() || (account && account.panel.isVisible());
-  eachAccount((a) => a.panel.setMuted(quiet));
+  const mute = quiet.isPaused() || bubble.isExpanded() || (account && account.panel.isShowing());
+  eachAccount((a) => a.panel.setMuted(mute));
 }
 
 function setPins(pins) {
@@ -249,7 +287,7 @@ function togglePin(href, known = null) {
   const acct = accountOf(href);
   const row = known || (acct && acct.rowFor(href));
   if (!acct || !row || pinsOf().length >= MAX_PINS) return;
-  setPins([...settings.pins, { href, name: row.name, avatarUrl: row.avatarUrl }]);
+  setPins([...settings.pins, pinOf({ ...row, href })]);
 }
 
 // Right-click on a head: pin it, or unpin it.
@@ -287,14 +325,16 @@ function persistFacebookCookies() {
 // Electron grants every permission request by default. Only Meta's messaging sites (and the
 // facebook.com login pages the panels may visit) get anything, and only what a chat client needs.
 function restrictPermissions() {
+  // Paused, Messenger's own notifications are held back with the banners.
+  const now = () => ({ ...settings, notifications: settings.notifications && !quiet.isPaused() });
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
     callback(
       isMetaOrigin(details.requestingUrl || wc.getURL()) &&
-        isPermissionGranted(permission, settings, details),
+        isPermissionGranted(permission, now(), details),
     );
   });
   session.defaultSession.setPermissionCheckHandler(
-    (wc, permission, origin) => isMetaOrigin(origin) && isPermissionGranted(permission, settings),
+    (wc, permission, origin) => isMetaOrigin(origin) && isPermissionGranted(permission, now()),
   );
 }
 
@@ -326,7 +366,7 @@ async function newMessage() {
 async function openChat(href) {
   const acct = accountOf(href);
   if (!acct) return;
-  if (!bubble.isExpanded()) await showStack();
+  if (!bubble.isExpanded() && !(await showStack()) && !bubble.isExpanded()) return; // put away since
   bubble.setActive(href);
   acct.open(href, bubble.getStackBounds());
 }
@@ -334,7 +374,7 @@ async function openChat(href) {
 // The inbox beside the stack, the same way a conversation opens: the stack comes up if it
 // isn't, and stays, so a chat is still one click away while the inbox shows.
 async function openInbox() {
-  if (!bubble.isExpanded()) await showStack();
+  if (!bubble.isExpanded() && !(await showStack()) && !bubble.isExpanded()) return undefined;
   const opened = current().openInbox(bubble.getStackBounds());
   syncActive();
   return opened;
@@ -357,8 +397,23 @@ function bubbleContextMenu() {
     { label: `Open ${account.site.label}`, click: () => openInbox() },
     { label: `Reload ${account.site.label}`, click: () => account.panel.reload() },
   ];
+  const clock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const pauseItem = quiet.isPaused()
+    ? {
+        label: `Resume Banners (paused until ${clock(settings.pausedUntil)})`,
+        click: () => quiet.resume(),
+      }
+    : {
+        label: 'Pause Banners and Sounds',
+        submenu: [
+          { label: 'For 1 Hour', click: () => quiet.pause(inAnHour(Date.now())) },
+          { label: 'Until 8 in the Morning', click: () => quiet.pause(untilMorning(Date.now())) },
+        ],
+      };
   Menu.buildFromTemplate([
     ...openItems,
+    { type: 'separator' },
+    pauseItem,
     { type: 'separator' },
     update
       ? { label: `Update to ${update.version}…`, click: () => offerUpdate(update) }
@@ -521,25 +576,31 @@ function createMenu() {
 // A second launch handed over to this one: bring the bubble back if it has gone missing (it
 // logs what it found), then show the stack — unless this one is on its way out.
 let quitting = false;
-app.on('second-instance', async () => {
+async function openedAgain(by) {
   if (!bubble || quitting) return;
   try {
-    await bubble.recover('second-launch');
+    await bubble.recover(by);
     await showStack();
   } catch (err) {
     log.warn('stack after second launch', { err });
   }
+}
+app.on('second-instance', () => openedAgain('second-launch'));
+// A Mac does not launch a second copy: it tells the one running. It says so at other moments too
+// (the first launch among them), so only a bubble put away with the ✕ takes it up.
+app.on('activate', () => {
+  if (bubble && bubble.isAway()) openedAgain('opened-again');
 });
 
 // Every renderer is sandboxed (the window factory sets it per window; this makes it the rule),
 // and no page may open a window or leave its own document: the local pages never navigate,
-// and the panels have their own, richer guard (panel.js).
+// and the panel (with the calls it opens) has its own, richer guard (panel.js).
 app.enableSandbox();
 app.on('web-contents-created', (_event, wc) => {
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
   wc.on('will-navigate', (event, url) => {
-    const isPanel = Boolean(account) && wc === account.panel.win.webContents;
-    if (!isPanel && !url.startsWith('file://')) event.preventDefault();
+    const guarded = Boolean(account) && account.panel.guards(wc);
+    if (!guarded && !url.startsWith('file://')) event.preventDefault();
   });
 });
 
@@ -604,18 +665,21 @@ app.whenReady().then(() => {
     onOpenChat: (href) => openChat(href),
     onOpenInbox: openInbox,
     // A reply typed into the banner goes out through the hidden page. If that fails, the
-    // conversation opens with whatever got as far as the composer, so nothing typed is lost.
+    // conversation opens — with the text in its composer if it got that far; if not, the banner
+    // still has it.
     onReply: async (href, text) => {
       const acct = accountOf(href);
-      const ok = acct ? await acct.reply(href, text) : false;
-      if (!ok) log.warn('quick reply not delivered; opening the chat', { thread: hashHref(href) });
-      bubble.replyResult(ok);
-      if (!ok) openChat(href);
+      const outcome = acct ? await acct.reply(href, text) : 'failed';
+      bubble.replyResult(outcome);
+      if (outcome === 'sent') return;
+      log.warn('quick reply not delivered; opening the chat', { thread: hashHref(href), outcome });
+      openChat(href);
     },
-    onDismiss: () => app.quit(),
-    onMoved: (pos) => {
+    // The ✕ hides the bubble until the next message; Quit is in its menu.
+    onDismiss: () => log.debug('bubble put away'),
+    onMoved: (pos, resting) => {
       current().panel.follow(bubble.getStackBounds());
-      store.setPosition(pos);
+      if (resting) store.setPosition(pos);
     },
   });
 
@@ -633,6 +697,8 @@ app.whenReady().then(() => {
 
   applySettings(null);
   pushDisc();
+  pushStatus();
+  setInterval(() => quiet.tick(), 30 * 1000).unref();
 
   // A newer release? A minute after launch, then daily; the bubble's menu says so.
   updates = createUpdateCheck({

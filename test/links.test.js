@@ -138,3 +138,13 @@ test('matchesUrlPattern understands scheme, host and path wildcards', () => {
   );
   assert.equal(matchesUrlPattern('garbage', 'https://*.facebook.com/*'), false);
 });
+
+const { isCallUrl } = require('../src/lib/links');
+test("isCallUrl: Messenger's call pages, on messenger.com only", () => {
+  assert.equal(isCallUrl('https://www.messenger.com/groupcall/ROOM:1/?call_id=2'), true);
+  assert.equal(isCallUrl('https://www.messenger.com/videocall/incall/?peer_id=1'), true);
+  assert.equal(isCallUrl('https://www.messenger.com/t/1/'), false);
+  assert.equal(isCallUrl('https://www.messenger.com/groupcalls-help'), false);
+  assert.equal(isCallUrl('https://evil.example/groupcall/1/'), false);
+  assert.equal(isCallUrl('http://www.messenger.com/groupcall/1/'), false);
+});

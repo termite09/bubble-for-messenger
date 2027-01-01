@@ -21,7 +21,7 @@ An unofficial wrapper around messenger.com, not affiliated with Meta.
 
 ### macOS
 
-macOS 11 or later, Apple Silicon. On an Intel Mac, build from source.
+macOS 13 or later, Apple Silicon. On an Intel Mac, build from source.
 
 **Homebrew**
 
@@ -75,7 +75,7 @@ please [open an issue](https://github.com/termite09/bubble-for-messenger/issues)
 - **The bubble** floats over every app and Space, full-screen apps included. Drag it anywhere;
   it snaps to the nearest edge and remembers its place. A blue count shows total unread.
 - **A message lands:** the bubble unrolls into a banner — avatar, name, the message — for four
-  seconds. Click it to open the chat, or click the text (or ↩) to reply in place: Enter sends,
+  seconds, longer for a long message. Chats you muted in Messenger stay quiet. Click it to open the chat, or click the text (or ↩) to reply in place: Enter sends,
   Esc cancels. Click elsewhere and what you typed waits there for the next time you reply to
   that chat. The bubble only takes the keyboard while that field is open.
 - **Click the bubble** and your five most recent chats fan out as round heads (a blue dot means
@@ -88,8 +88,12 @@ please [open an issue](https://github.com/termite09/bubble-for-messenger/issues)
   Chats can also be pinned from a row in the Inbox.
 - **Right-click the bubble** for *Open Messenger*, *Reload Messenger*, *Check for Updates…*
   (or *Update to…* once a newer release is known), *Settings…*, *Reset Bubble Position* and
-  *Quit* — or drag the bubble onto the ✕ target at the bottom of the screen and hold it there
-  to quit.
+  *Quit*.
+- **Want it quiet?** Right-click → *Pause Banners and Sounds*, for an hour or until 8 in the
+  morning; the unread count goes on.
+- **Want it gone for now?** Drag the bubble onto the ✕ at the bottom of the screen and hold it
+  there. It hides, and comes back with the next message — or when you open Bubble again. Messages
+  keep arriving; to stop the app, use *Quit* in its menu.
 - The bubble's mark dims when Messenger is unreachable and shows *Sign in* when nobody is
   signed in. Messenger stays loaded in the background, so messages keep arriving.
 
@@ -172,7 +176,7 @@ a `HOMEBREW_TAP_TOKEN` secret (a fine-grained token with *Contents: Read and wri
 ## FAQ
 
 **Does it support voice and video calls?** Everything messenger.com supports works; the panel
-*is* messenger.com.
+*is* messenger.com. A call opens in a window of its own.
 
 **Messenger is in another language and some things don't work.** The app finds Messenger's
 controls by their English labels. Set the site's language to English.

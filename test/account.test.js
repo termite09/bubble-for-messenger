@@ -18,7 +18,7 @@ const tick = () => new Promise((r) => setImmediate(r));
 // An account over a stub panel: what the panel was asked, and hooks to play the page's events.
 function make({ site = MESSENGER, pins = [], landed = undefined, showing = null } = {}) {
   const asked = [];
-  const events = { landed: [], changed: 0, unread: [], status: [], pin: [] };
+  const events = { landed: [], changed: 0, display: [], unread: [], status: [], pin: [] };
   let settings = { pins, banner: true, bannerPreview: true, reopenLast: 30 };
   let panelOpts;
   const panel = {
@@ -59,7 +59,10 @@ function make({ site = MESSENGER, pins = [], landed = undefined, showing = null 
       settings = { ...settings, pins: next };
     },
     onLanded: (item) => events.landed.push(item),
-    onChanged: () => events.changed++,
+    onChanged: ({ displayChanged }) => {
+      events.changed++;
+      events.display.push(displayChanged);
+    },
     onUnread: (n) => events.unread.push(n),
     onStatus: (s) => events.status.push(s),
     onPin: (href) => events.pin.push(href),
@@ -173,7 +176,7 @@ test('a chat the user navigated to in the panel becomes active and pinnable from
   page().onRows([row('/t/1/', 'A')]);
   await tick();
   await tick();
-  account.panel.visible = true;
+  account.panel.showing = true;
   await page().onNavigated('https://www.messenger.com/t/77/');
   assert.equal(account.chats().activeHref, '/t/77/');
   assert.equal(events.changed, 2); // the rows, then the showing chat
@@ -201,7 +204,7 @@ test('a chat the user navigated to in the panel becomes active and pinnable from
 
 test('the inbox is told which rows are pinned', async () => {
   const { account, asked, page } = make({ showing: null });
-  account.panel.visible = true;
+  account.panel.showing = true;
   await page().onNavigated('https://www.messenger.com/');
   assert.deepEqual(asked[asked.length - 1], ['pin-state', { pins: [] }]);
 });
@@ -277,9 +280,96 @@ test('pinned chats near the top of the list do not crowd the recent ones out of 
 test('going back to the list in the panel leaves no chat active', async () => {
   const { account, events, page } = make({ showing: null });
   await account.open('/t/1/', { x: 0, y: 0, width: 44, height: 44 });
-  account.panel.visible = true;
+  account.panel.showing = true;
   const before = events.changed;
   await page().onNavigated('https://www.messenger.com/');
   assert.equal(account.chats().activeHref, null);
   assert.equal(events.changed, before + 1);
+});
+
+// The panel is staged on screen at opacity 0 to send a quick reply. That used to count as the
+// user looking at the inbox, so a message landing meanwhile was never announced.
+test('a message landing while the panel is staged out of sight is announced', async () => {
+  const { account, events, page } = make();
+  page().onRows([row('/t/1/', 'A'), row('/t/2/', 'B')]);
+  await tick();
+  await tick();
+  account.panel.visible = true; // staged, not showing
+  page().onRows([row('/t/2/', 'B', { unread: true, preview: 'yo' }), row('/t/1/', 'A')]);
+  await tick();
+  await tick();
+  assert.deepEqual(
+    events.landed.map((i) => i.href),
+    ['/t/2/'],
+  );
+});
+
+test('a chat reached while the panel is staged, or put away meanwhile, is not the open one', async () => {
+  const { account, page } = make({ showing: { href: '/t/1/', name: 'A' } });
+  account.panel.visible = true;
+  await page().onNavigated('https://www.messenger.com/t/1/');
+  assert.equal(account.chats().activeHref, null);
+  account.panel.showing = true;
+  const reading = page().onNavigated('https://www.messenger.com/t/1/');
+  account.panel.showing = false; // put away before the page answered
+  await reading;
+  assert.equal(account.chats().activeHref, null);
+});
+
+test('the chat the panel comes up with is known once it shows', async () => {
+  const showing = { href: '/t/1/', name: 'A', avatarUrl: null };
+  const { account, page } = make({ showing });
+  await account.open('/t/1/', { x: 0, y: 0, width: 44, height: 44 });
+  account.panel.showing = true;
+  page().onShown();
+  await tick();
+  assert.deepEqual(account.rowFor('/t/1/'), showing);
+});
+
+// Messenger redraws a row's text before its picture, so a read can catch the last chat's
+// picture beside the new name. The next read has it right — and used to be thrown away as
+// nothing new, leaving the wrong face on the head until something else about the chat changed.
+test('a picture corrected by the next read replaces the wrong one', async () => {
+  const { account, events, page } = make();
+  const pic = (n) => `https://scontent.xx.fbcdn.net/v/t39/${n}.jpg?oh=1`;
+  const push = async (avatarUrl) => {
+    page().onRows([row('/t/1/', 'Ann', { avatarUrl })]);
+    await tick();
+    await tick();
+  };
+  await push(pic('bob'));
+  await push(pic('ann'));
+  assert.equal(account.chats().recent[0].avatar, 'data:' + pic('ann'));
+  assert.equal(events.display.at(-1), true); // an open stack is redrawn
+  const changes = events.changed;
+  await push(pic('ann').replace('oh=1', 'oh=2')); // the same picture, signed anew
+  assert.equal(events.changed, changes);
+});
+
+test('a group wears both its faces: in the stack, in its banner, and pinned', async () => {
+  const group = { avatarUrl: 'https://cdn/ann.jpg', avatarUrl2: 'https://cdn/bob.jpg' };
+  const { account, events, page, settings } = make({
+    pins: [{ href: '/t/9/', name: 'Old trip', ...group }],
+  });
+  const faces = (it) => [it.avatar, it.avatar2];
+  const both = ['data:https://cdn/ann.jpg', 'data:https://cdn/bob.jpg'];
+  page().onRows([row('/t/1/', 'Trip', group)]);
+  await tick();
+  await tick();
+  const items = await account.stackItems();
+  assert.deepEqual(items.map(faces), [both, both]); // the pin, not in the list; then the row
+  page().onRows([row('/t/1/', 'Trip', { ...group, unread: true, preview: 'yo' })]);
+  await tick();
+  await tick();
+  assert.deepEqual(faces(events.landed[0]), both);
+  // A new second face is a new picture, for the head and for the saved pin.
+  const changed = { ...group, avatarUrl2: 'https://cdn/eve.jpg' };
+  page().onRows([row('/t/1/', 'Trip', changed), row('/t/9/', 'Old trip', changed)]);
+  await tick();
+  await tick();
+  assert.equal(account.chats().recent[0].avatar2, 'data:https://cdn/eve.jpg');
+  assert.equal(events.display.at(-1), true);
+  assert.equal(settings().pins[0].avatarUrl2, 'https://cdn/eve.jpg');
+  page().onPin({ href: '/t/1/', name: 'Trip', ...group });
+  assert.equal(events.pin.at(-1).avatarUrl2, 'https://cdn/bob.jpg');
 });

@@ -440,3 +440,159 @@ test('a tall panel takes the height of the screen it opens on', async () => {
   await standard.panel.openThread('/t/1/', BOUNDS);
   assert.deepEqual(standard.win.getSize(), [420, 560]);
 });
+
+// ---- Put away while still opening --------------------------------------------------------------
+// The open used to finish regardless and bring the panel back up, with the keyboard.
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((r) => (resolve = r));
+  return { promise, resolve };
+};
+const settle = () => new Promise((r) => setTimeout(r, 5));
+
+test('a chat closed while it is still opening stays closed', async () => {
+  const gate = deferred();
+  let cancelled;
+  const scrape = fakeScrape({
+    openThread: async (opts) => {
+      cancelled = opts.cancelled;
+      await gate.promise;
+      opts.beforeReload(); // a late reload must not stage it again
+    },
+  });
+  const shown = [];
+  const { panel, win } = panelWith(scrape, undefined, { onShown: () => shown.push(1) });
+  const open = panel.openThread('/t/1/', BOUNDS);
+  await settle();
+  assert.equal(cancelled(), false);
+  panel.hide();
+  assert.equal(cancelled(), true);
+  gate.resolve();
+  await open;
+  assert.equal(win.visible, false);
+  assert.equal(panel.isShowing(), false);
+  assert.deepEqual(shown, []);
+  assert.equal(win.opacities.at(-1), 1); // ready for the next open
+  assert.equal(win.ignore.on, false);
+  await panel.openThread('/t/2/', BOUNDS);
+  assert.equal(win.visible, true);
+});
+
+test('an inbox closed while it is still opening stays closed', async () => {
+  const gate = deferred();
+  const scrape = fakeScrape();
+  scrape.api.openInbox = () => gate.promise;
+  const { panel, win } = panelWith(scrape);
+  const open = panel.openInbox(BOUNDS);
+  await settle();
+  panel.hide();
+  gate.resolve();
+  await open;
+  assert.equal(win.visible, false);
+});
+
+test('putting the stack away does not pull the page from under a quick reply', async () => {
+  const gate = deferred();
+  const scrape = fakeScrape();
+  scrape.api.sendReply = () => gate.promise;
+  const { panel, win } = panelWith(scrape);
+  const reply = panel.sendReply('/t/1/', 'hi');
+  await settle();
+  panel.hide();
+  assert.equal(win.visible, true); // still staged: a hidden page takes no input
+  gate.resolve('sent');
+  assert.equal(await reply, 'sent');
+  assert.equal(win.visible, false);
+  scrape.api.sendReply = async () => {
+    throw new Error('page gone');
+  };
+  assert.equal(await panel.sendReply('/t/1/', 'hi'), 'failed');
+});
+
+// ---- An open panel whose connection died --------------------------------------------------------
+const overnight = async (t, prepare = () => {}) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  const scrape = fakeScrape();
+  const opened = [];
+  scrape.api.hasDraft = async () => false;
+  scrape.api.reload = async (_wc, url) => opened.push(['reload', url]);
+  scrape.api.openThread = async (_wc, href, opts) => {
+    opened.push(['thread', href, Boolean(opts.fresh)]);
+    return { via: 'reload', landed: true };
+  };
+  const { panel, win } = panelWith(scrape);
+  panel.showAt(BOUNDS);
+  win.webContents.url = 'https://www.messenger.com/t/5/';
+  prepare({ scrape, win, panel });
+  electron.powerMonitor.emit('suspend');
+  electron.powerMonitor.emit('resume');
+  t.mock.timers.tick(90 * 1000);
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  const after = { opened, win, panel, visible: win.visible, opacity: (win.opacities || []).at(-1) };
+  panel.destroy();
+  return after;
+};
+
+test('a chat left open over a sleep is brought back live, in place', async (t) => {
+  const { opened, visible, opacity } = await overnight(t);
+  assert.deepEqual(opened, [['thread', '/t/5/', true]]);
+  assert.equal(visible, true);
+  assert.equal(opacity, 1);
+});
+
+test('the inbox left open over a sleep is loaded again', async (t) => {
+  const { opened } = await overnight(t, ({ win }) => {
+    win.webContents.url = 'https://www.messenger.com/';
+  });
+  assert.deepEqual(opened, [['reload', 'https://www.messenger.com/']]);
+});
+
+test('an open panel with a draft, a login, or someone typing is never reloaded', async (t) => {
+  for (const prepare of [
+    ({ scrape }) => (scrape.api.hasDraft = async () => true),
+    ({ win }) => (win.webContents.url = 'https://www.facebook.com/checkpoint/1/'),
+    ({ win }) => electron.ipcMain.emit(CHANNELS.PANEL_ENGAGED, from(win)),
+  ]) {
+    assert.deepEqual((await overnight(t, prepare)).opened, []);
+    t.mock.timers.reset();
+  }
+});
+
+// ---- Calls and the way home ---------------------------------------------------------------------
+test('a call opens in a window of its own, and the chat page stays', () => {
+  const { panel, win, opened } = makePanel();
+  win.loaded = null;
+  const url = 'https://www.messenger.com/groupcall/ROOM:1/?call_id=2';
+  const answer = win.webContents.windowOpenHandler({ url });
+  assert.equal(answer.action, 'allow');
+  assert.equal(win.loaded, null);
+  const prefs = answer.overrideBrowserWindowOptions.webPreferences;
+  assert.equal(prefs.sandbox, true);
+  assert.equal(prefs.contextIsolation, true);
+  assert.equal(prefs.nodeIntegration, false);
+  // The call's own window goes nowhere else and opens nothing.
+  const call = new electron.BrowserWindow({});
+  assert.equal(panel.guards(win.webContents), true);
+  assert.equal(panel.guards(call.webContents), false);
+  win.webContents.emit('did-create-window', call, { url });
+  assert.equal(panel.guards(call.webContents), true);
+  assert.equal(nav(call, 'will-redirect', 'https://evil.example/'), true);
+  assert.equal(nav(call, 'will-navigate', 'https://www.messenger.com/groupcall/ROOM:1/end'), false);
+  assert.deepEqual(call.webContents.windowOpenHandler({ url: 'https://example.com/' }), {
+    action: 'deny',
+  });
+  assert.ok(opened.includes('https://example.com/'));
+});
+
+test('Reload Messenger leads home from a page that is not Messenger', () => {
+  const { panel, win } = makePanel();
+  win.webContents.url = 'https://www.facebook.com/checkpoint/1/';
+  panel.reload();
+  assert.equal(win.loaded, 'https://www.messenger.com/');
+  win.loaded = null;
+  win.webContents.url = 'https://www.messenger.com/t/1/';
+  panel.reload();
+  assert.equal(win.loaded, null);
+  assert.equal(win.webContents.reloads, 1);
+});

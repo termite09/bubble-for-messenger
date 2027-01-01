@@ -1,5 +1,49 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **The ✕ hides the bubble instead of quitting.** Drag the bubble there and it is gone until the
+  next message, then back where it was. Opening Bubble again brings it back too. *Quit* is in the
+  right-click menu.
+- **Pause Banners and Sounds**, in the right-click menu: for an hour, or until 8 in the morning.
+  The unread count goes on, and the bubble says so when you point at it.
+- **Chats you muted in Messenger stay quiet**: no banner, and a click on the bubble does not jump
+  to them. They still show as unread in the stack.
+- **Long messages stay up longer**, up to ten seconds.
+- The bubble's icon no longer shows through an open banner.
+
+### Fixed
+- **A quick reply that could not be sent no longer loses your text.** The banner said it was in
+  the chat even when it never got there. It now says which, and keeps the text for another try.
+- **Short messages are read as messages.** "Hey" or "Yes" was taken for the time stamp: the
+  banner said *2m*, and could come back as the minutes passed.
+- **A group without a photo shows two faces**, as it does in Messenger. Its head used to wear the
+  first one alone, and looked just like the chat with that person.
+- **Chat heads wear the right picture.** One read while Messenger was redrawing its list could
+  show another chat's picture, and the correction was ignored; and pictures whose addresses
+  differ only in their last part were taken for the same one.
+- **Messages that start with "You" get their banner** ("You there?"); they were taken for yours.
+- **A panel left open comes back to life after sleep.** It stays open by default since 3.2.0, and
+  was never reloaded while open. It now is when its connection is lost — not while you type, or
+  with an unsent message in it.
+- **The bubble survives its page crashing**, instead of being gone until a relaunch.
+- **A chat closed while it is still opening stays closed**, and a stack put away while pictures
+  load is not brought back.
+- **A message that lands while a quick reply is being sent** gets its banner.
+- **Clicking the bubble during a login or security check** returns to that step instead of
+  starting over. *Reload Messenger* leads back to the start from such a page.
+- **Calls are given a window of their own**, rather than the chat page's. Not yet confirmed on a
+  live call: if one opens over your chats, please report it.
+- **Typing in Japanese, Chinese or Korean**: Enter and Esc go to the input method, not the reply.
+- **New Message and Settings' sound button** wait for the inbox to slide in before pressing.
+- **Ctrl-click on the bubble** opens its menu without leaving the bubble stuck to the cursor.
+- **With several displays**, a click on any of them puts the stack away.
+
+### Changed
+- Electron is updated, with the Chromium security fixes since 44.3.0.
+- The stated requirement is macOS 13, as it has been since the app moved to Electron 44.
+
 ## v3.2.0 (2026-12-04) — Bubble for Messenger
 
 ### Changed

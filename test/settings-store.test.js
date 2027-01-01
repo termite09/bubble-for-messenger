@@ -16,7 +16,7 @@ const tmpStore = (initial) => {
 test('a missing file means defaults and "did not exist"; a saved file comes back normalised', () => {
   const { dir, file, store } = tmpStore();
   assert.equal(store.existed, false);
-  assert.deepEqual(store.get(), { ...DEFAULTS, bubble: null, pins: [] });
+  assert.deepEqual(store.get(), { ...DEFAULTS, bubble: null, pins: [], pausedUntil: 0 });
   store.set('theme', 'dark');
   assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).theme, 'dark');
   // The file is the user's alone. Windows has no POSIX mode to read back.

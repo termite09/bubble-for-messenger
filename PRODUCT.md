@@ -67,7 +67,8 @@ ornament.
 - Disc: 44 px grey disc with the app's mark; drag anywhere, snaps to nearest vertical edge
   on release, position persisted; blue unread count (`9+` cap); right-click menu (Open
   Messenger, Reload Messenger, Settings…, Reset Bubble Position, Quit). When a message lands, the disc
-  unrolls into a banner (avatar, name, the whole message up to six lines) for four seconds.
+  unrolls into a banner (avatar, name, the whole message up to six lines) for four to ten seconds,
+  by its length.
 - Stack: up to 5 pinned chats first, above a hairline, then up to 5 recent chats as 44 px
   round heads (photo, name on hover, blue dot when unread), newest first, with a paper Inbox
   head last; any chat can be pinned from the inbox (a pin on the hovered row) or from its head

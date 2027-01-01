@@ -17,7 +17,11 @@ function readRows(limit, spanText, listAtTop) {
     const link = row.querySelector('a[role="link"][href*="/t/"]');
     if (!link) continue;
     if (!out.length && !listAtTop(row, document.body)) return null;
-    const img = row.querySelector('img');
+    // A group without a photo shows two members' faces, one the size of the other; anything
+    // smaller in the row is an emoji or a receipt.
+    const [img = null, next] = row.querySelectorAll('img');
+    const size = (i) => Math.round(i.getBoundingClientRect().width);
+    const paired = next && size(img) > 20 && size(next) === size(img);
     const spans = [...row.querySelectorAll('span[dir="auto"]')]
       .map((s) => spanText(s).trim())
       .filter(Boolean);
@@ -27,18 +31,30 @@ function readRows(limit, spanText, listAtTop) {
     const name = (img && img.alt) || spans[0] || '';
     // After the name come the last-message preview and a short time stamp ("2m", "Yesterday").
     const rest = spans.filter((t) => t !== name);
-    const timeIdx = rest.findIndex((t) => /^(\d+\s?[smhdw]|[A-Z][a-z]{2}|Yesterday|Now)$/.test(t));
+    // The stamp is the last of them, and a word only when it is a day or a month: "Hey" is a message.
+    const timeIdx = rest.findLastIndex((t) =>
+      /^(\d+\s?[smhdw]|Mon|Tue|Wed|Thu|Fri|Sat|Sun|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec|Yesterday|Now)$/.test(
+        t,
+      ),
+    );
     const time = timeIdx >= 0 ? rest[timeIdx] : '';
     // Skip the lone "·" Messenger puts between preview and time.
     const preview = rest.find((t, i) => i !== timeIdx && t !== '·') || '';
+    // The bell Messenger puts on a chat you muted.
+    const muted = [...row.querySelectorAll('svg')].some((e) => {
+      const title = e.querySelector('title');
+      return e.getAttribute('aria-label') === 'Muted' || (title && title.textContent === 'Muted');
+    });
     out.push({
       // Use the clean pathname (/t/123/) — the DOM href can carry a ?focus_target=1 query.
       href: new URL(link.href).pathname,
       name,
       avatarUrl: img ? img.src : null,
+      avatarUrl2: paired ? next.src : null,
       unread,
       preview,
       time,
+      muted,
     });
     if (out.length === limit) break;
   }

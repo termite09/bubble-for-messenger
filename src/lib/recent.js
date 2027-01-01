@@ -54,7 +54,11 @@ function normalizeRows(raw) {
     // A time stamp is short ("2m", "1h", "Yesterday"); anything longer is some other span.
     const time = typeof r.time === 'string' && r.time.trim().length <= 9 ? r.time.trim() : '';
     const avatarUrl = typeof r.avatarUrl === 'string' ? r.avatarUrl.slice(0, MAX_URL) : null;
-    out.push({ href, name, avatarUrl, unread: Boolean(r.unread), preview, time });
+    const row = { href, name, avatarUrl, unread: Boolean(r.unread), preview, time };
+    // A group's second face, when it has no photo of its own.
+    if (typeof r.avatarUrl2 === 'string') row.avatarUrl2 = r.avatarUrl2.slice(0, MAX_URL);
+    if (r.muted === true) row.muted = true;
+    out.push(row);
     if (out.length === READ_LIMIT) break;
   }
   return out;

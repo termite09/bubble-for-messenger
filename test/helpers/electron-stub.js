@@ -49,6 +49,12 @@ function makeStub() {
     isLoading() {
       return false;
     }
+    isCrashed() {
+      return Boolean(this.crashed);
+    }
+    forcefullyCrashRenderer() {
+      this.emit('render-process-gone', {}, { reason: 'killed' });
+    }
     setWindowOpenHandler(fn) {
       this.windowOpenHandler = fn;
     }
@@ -57,6 +63,7 @@ function makeStub() {
       return this.destroyed;
     }
     reload() {
+      this.reloads = (this.reloads || 0) + 1;
       this.emit('did-finish-load');
     }
   }
@@ -153,7 +160,7 @@ function makeStub() {
       return this.destroyed;
     }
     isFocused() {
-      return false;
+      return Boolean(this.focused);
     }
     setIgnoreMouseEvents(on, o) {
       this.ignore = { on, ...o };
@@ -187,6 +194,8 @@ function makeStub() {
   };
   const screen = Object.assign(new EventEmitter(), {
     cursor: { x: 0, y: 0 },
+    displays: [display],
+    getAllDisplays: () => screen.displays,
     getPrimaryDisplay: () => display,
     getDisplayMatching: () => display,
     getDisplayNearestPoint: () => display,

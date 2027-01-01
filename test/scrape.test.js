@@ -70,30 +70,30 @@ test('deliverReply inserts, sends, and succeeds when the composer empties', asyn
     snap({ composerEmpty: false, draftMatches: true }), // sending
     snap(), // sent
   ]);
-  assert.equal(await deliverReply({}, '/t/1/', 'hi', deps), true);
+  assert.equal(await deliverReply({}, '/t/1/', 'hi', deps), 'sent');
   assert.deepEqual(log, ['insert:hi', 'send']);
 });
 
 test('deliverReply refuses to touch a composer that holds a draft', async () => {
   const { deps, log } = scripted([snap({ composerEmpty: false })]);
-  assert.equal(await deliverReply({}, '/t/1/', 'hi', deps), false);
+  assert.equal(await deliverReply({}, '/t/1/', 'hi', deps), 'failed');
   assert.deepEqual(log, []);
 });
 
 test('deliverReply fails when the draft never appears or insert is rejected', async () => {
   const rejected = scripted([snap()], { insertOk: false });
-  assert.equal(await deliverReply({}, '/t/1/', 'hi', rejected.deps), false);
+  assert.equal(await deliverReply({}, '/t/1/', 'hi', rejected.deps), 'failed');
   const vanished = scripted([
     snap(),
     snap({ composerEmpty: false, draftMatches: false, sendAvailable: true }),
   ]);
-  assert.equal(await deliverReply({}, '/t/1/', 'hi', vanished.deps), false);
+  assert.equal(await deliverReply({}, '/t/1/', 'hi', vanished.deps), 'failed');
   assert.deepEqual(vanished.log, ['insert:hi']);
 });
 
 test('deliverReply gives up after the budget', async () => {
   const { deps } = scripted([snap({ onThread: false })]);
-  assert.equal(await deliverReply({}, '/t/1/', 'hi', deps), false);
+  assert.equal(await deliverReply({}, '/t/1/', 'hi', deps), 'failed');
 });
 
 const { setTheme } = require('../src/main/scrape');
@@ -411,4 +411,52 @@ test('compact mode hides only the inbox switcher and Back, and leaves the scroll
   for (const label of ['Conversation information', 'Start a voice call', 'Start a video call'])
     assert.equal(COMPACT_CSS.includes(`"${label}"`), false, label);
   for (const css of [COMPACT_CSS, FRAME_CSS]) assert.equal(/scrollbar/.test(css), false);
+});
+
+// What the caller tells the user depends on where the text ended up.
+test('deliverReply says when the text was left in the composer unsent', async () => {
+  const there = snap({ composerEmpty: false, draftMatches: true, sendAvailable: true });
+  const unsent = scripted([snap(), there]); // Enter never empties it
+  assert.equal(await deliverReply({}, '/t/1/', 'hi', unsent.deps), 'inserted');
+  const unfocused = scripted([snap(), { ...there, sendAvailable: false }]);
+  assert.equal(await deliverReply({}, '/t/1/', 'hi', unfocused.deps), 'inserted');
+});
+
+// Going back to the panel in the middle of a login used to load messenger.com over the step
+// the user was on.
+test('openInbox leaves a login or security-check page alone', async () => {
+  const at = async (url) => {
+    const loads = [];
+    const wc = { ...pressable({ url, point: null }), loadURL: async (u) => loads.push(u) };
+    await openInbox(wc);
+    return loads;
+  };
+  assert.deepEqual(await at('https://www.facebook.com/checkpoint/1/?next=x'), []);
+  assert.deepEqual(await at('https://www.facebook.com/'), ['https://www.messenger.com/']);
+});
+
+// The inbox slides in after Back: its controls are covered for a moment.
+test('New message and Preferences wait for their control to come to the front', async () => {
+  for (const press of [newMessage, openPreferences]) {
+    const wc = pressable();
+    let asked = 0;
+    wc.executeJavaScriptInIsolatedWorld = async () => (++asked < 4 ? null : { x: 40, y: 30 });
+    assert.equal(await press(wc), true);
+    assert.ok(kinds(wc).includes('mouseDown'));
+  }
+});
+
+test('openThread: fresh reloads the page whatever it shows, then presses the row', async () => {
+  const page = narrowPage({ front: 'list' });
+  const outcome = await openThread(page, '/t/1/', { fresh: true });
+  assert.deepEqual(outcome, { via: 'reload', landed: true });
+  assert.deepEqual(page.loads, ['https://www.messenger.com/t/1/']);
+});
+
+test('openThread: an open given up on presses and loads nothing more', async () => {
+  const page = narrowPage({ front: 'thread', back: false });
+  const outcome = await openThread(page, '/t/1/', { cancelled: () => true });
+  assert.equal(outcome.landed, false);
+  assert.deepEqual(page.loads, []);
+  assert.deepEqual(presses(page), []);
 });

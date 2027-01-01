@@ -157,3 +157,30 @@ test('with the panel on one chat, a message landing in another still lands', () 
   const onChat2 = { ...seed, activeHref: '/t/2/' };
   assert.equal(reduceRecent(onChat2, next, { visible: true }).landed, null);
 });
+
+// "You there?" from a friend was taken for the user's own message: no banner, and skipped by
+// the disc click.
+test("a message that merely starts with You is someone else's", () => {
+  const seeded = reduceRecent(initialState(), [row('/t/1/')], { visible: false }).state;
+  const land = (preview) =>
+    reduceRecent(seeded, [row('/t/1/', { unread: true, preview })], { visible: false }).landed;
+  for (const preview of ['You there?', "You're late", 'You', 'You sent it to the wrong person']) {
+    assert.ok(land(preview), preview);
+    assert.ok(pickUnread({ recent: [row('/t/1/', { unread: true, preview })], landed: null }));
+  }
+  for (const preview of ['You: ok', 'You sent a photo.', 'You reacted ❤ to a message'])
+    assert.equal(land(preview), null, preview);
+});
+
+test('a muted chat never lands and is not what the disc opens', () => {
+  const seeded = reduceRecent(initialState(), [row('/t/1/'), row('/t/2/')], {
+    visible: false,
+  }).state;
+  const loud = row('/t/2/', { unread: true, preview: 'yo' });
+  const quiet = row('/t/1/', { unread: true, preview: 'yo', muted: true });
+  const { landed, changed } = reduceRecent(seeded, [quiet, loud], { visible: false });
+  assert.equal(changed, true); // its dot and the stack still follow
+  assert.equal(landed.href, '/t/2/');
+  assert.deepEqual(pickUnread({ recent: [quiet, loud], landed: null }), { href: '/t/2/' });
+  assert.equal(pickUnread({ recent: [quiet], landed: { href: '/t/1/' } }), null);
+});

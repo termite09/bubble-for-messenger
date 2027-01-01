@@ -21,4 +21,7 @@ function createBannerQueue(limit = 3) {
   };
 }
 
-if (typeof module !== 'undefined') module.exports = { createBannerQueue };
+// How long a banner stays: a glance for a short message, longer for one that takes reading.
+const bannerTime = (text) => Math.min(10000, Math.max(4000, 2000 + text.length * 50));
+
+if (typeof module !== 'undefined') module.exports = { createBannerQueue, bannerTime };

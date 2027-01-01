@@ -54,6 +54,15 @@ function staysInPanel(url, domain = 'messenger.com') {
   );
 }
 
+// Messenger's call pages, which it opens in a window of their own.
+const CALL_PATH = /^\/(groupcall|videocall|call|calls|rtc)\//;
+function isCallUrl(url, domain = 'messenger.com') {
+  const u = parseUrl(url);
+  return (
+    Boolean(u) && u.protocol === 'https:' && isInternal(url, domain) && CALL_PATH.test(u.pathname)
+  );
+}
+
 // Resolve a link to the http(s) URL that should open in the default browser, or null.
 // The tracking shims carry the real destination in ?u=; unwrap them first.
 function browserUrl(url) {
@@ -80,4 +89,4 @@ function matchesUrlPattern(url, pattern) {
 }
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-module.exports = { isInternal, staysInPanel, browserUrl, isMetaHost, matchesUrlPattern };
+module.exports = { isCallUrl, isInternal, staysInPanel, browserUrl, isMetaHost, matchesUrlPattern };

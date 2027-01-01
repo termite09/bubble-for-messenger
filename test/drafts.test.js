@@ -39,3 +39,17 @@ test('the bubble page loads the drafts before its own script', () => {
   const drafts = html.indexOf('<script src="drafts.js">');
   assert.ok(drafts > 0 && drafts < html.indexOf('<script src="bubble-renderer.js">'));
 });
+
+// A failed reply used to take its text with it: the draft went on Enter, before delivery.
+test('settling a reply keeps the text unless it was sent or reached the chat', () => {
+  const drafts = createDrafts();
+  for (const [outcome, left] of [
+    ['failed', 'hi'],
+    ['inserted', ''],
+    ['sent', ''],
+  ]) {
+    drafts.keep('/t/1/', 'hi');
+    drafts.settle('/t/1/', outcome);
+    assert.equal(drafts.get('/t/1/'), left, outcome);
+  }
+});

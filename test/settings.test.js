@@ -37,9 +37,19 @@ test('defaults are what the spec says', () => {
 });
 
 test('nothing in, defaults out — with a null bubble position and no pins', () => {
-  assert.deepEqual(normalizeSettings(undefined), { ...DEFAULTS, bubble: null, pins: [] });
-  assert.deepEqual(normalizeSettings({}), { ...DEFAULTS, bubble: null, pins: [] });
-  assert.deepEqual(normalizeSettings('junk'), { ...DEFAULTS, bubble: null, pins: [] });
+  assert.deepEqual(normalizeSettings(undefined), {
+    ...DEFAULTS,
+    bubble: null,
+    pins: [],
+    pausedUntil: 0,
+  });
+  assert.deepEqual(normalizeSettings({}), { ...DEFAULTS, bubble: null, pins: [], pausedUntil: 0 });
+  assert.deepEqual(normalizeSettings('junk'), {
+    ...DEFAULTS,
+    bubble: null,
+    pins: [],
+    pausedUntil: 0,
+  });
 });
 
 test('booleans are coerced, choices are validated, unknown keys are dropped', () => {
@@ -204,4 +214,10 @@ test('the bubble page is sent every setting it reads, Glass included', () => {
 test('the panel height is standard or tall, standard by default', () => {
   assert.equal(normalizeSettings({ panelHeight: 'tall' }).panelHeight, 'tall');
   assert.equal(normalizeSettings({ panelHeight: 'huge' }).panelHeight, 'standard');
+});
+
+test('a pinned group is saved with both its faces', () => {
+  const { normalizeSettings } = require('../src/lib/settings');
+  const pin = { href: '/t/1/', name: 'Trip', avatarUrl: 'a', avatarUrl2: 'b' };
+  assert.deepEqual(normalizeSettings({ pins: [pin] }).pins, [pin]);
 });

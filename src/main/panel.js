@@ -1,7 +1,13 @@
 const { app, shell, screen, powerMonitor, nativeTheme, net } = require('electron');
 const { panelPosition } = require('../lib/layout');
 const { unreadFromTitle } = require('../lib/unread');
-const { isInternal, staysInPanel, browserUrl, matchesUrlPattern } = require('../lib/links');
+const {
+  isCallUrl,
+  isInternal,
+  staysInPanel,
+  browserUrl,
+  matchesUrlPattern,
+} = require('../lib/links');
 const { looksLikeErrorPage, errorRetryDelay } = require('../lib/refresh');
 const liveness = require('../lib/liveness');
 const { connectionState, signedOut } = require('../lib/status');
@@ -14,6 +20,7 @@ const { CHANNELS } = require('../lib/ipc');
 const { normalizeRows, platformOfHref } = require('../lib/recent');
 
 const LIVENESS_TICK_MS = 30 * 1000;
+const ENGAGED_MS = 10 * 60 * 1000; // typed in this recently: not idle, whatever the page holds
 const CAPTURE_DEADLINE_MS = 300; // the picture held over a chat switch, or staging instead
 // The page scripts for each site (lib/sites): the same surface, a different page.
 
@@ -106,8 +113,15 @@ function createPanel({
   // have typed, pasted or dropped something in (`engaged`, until it is put away) stays. The
   // disc, ✕ and Esc always put it away.
   let engaged = false;
+  let engagedAt = -Infinity;
+  // Counted, so an open that was asked for before the panel was put away knows to stop there
+  // instead of bringing it back. A page staged for a quick reply is left staged: nobody sees it,
+  // and a hidden one would take no input.
+  let putAways = 0;
+  let sendingReply = false;
   function hide() {
-    win.hide();
+    putAways += 1;
+    if (!sendingReply) win.hide();
     engaged = false;
     if (!showing) return;
     showing = false;
@@ -120,7 +134,9 @@ function createPanel({
     onBlurred();
   });
   ipcFor(win).on(CHANNELS.PANEL_ENGAGED, () => {
-    if (showing) engaged = true;
+    if (!showing) return;
+    engaged = true;
+    engagedAt = Date.now();
   });
   ipcFor(win).on(CHANNELS.PANEL_CLOSE, () => onCloseRequest());
   // ↗: the chat (or the inbox) on messenger.com, in the browser.
@@ -229,17 +245,43 @@ function createPanel({
     loadFailed = true;
     note('fail-load');
   });
-  const livenessTimer = setInterval(() => {
+  const calls = new Set(); // call windows open now: the page that opened them must stay
+  let reviving = false;
+  async function keepLive() {
     reportStatus();
+    if (reviving || opening || calls.size) return;
+    const visible = win.isVisible();
+    const url = win.webContents.getURL();
     const verdict = liveness.decide(live, {
-      visible: win.isVisible(),
+      visible,
+      idle:
+        showing &&
+        Date.now() - engagedAt >= ENGAGED_MS &&
+        isInternal(url, site.domain) &&
+        pathKind(url) !== 'other',
+      focused: win.isFocused(),
       online: net.isOnline(),
       now: Date.now(),
     });
-    if (!verdict.reload || win.isVisible()) return;
-    log.info('panel reload', { reason: verdict.reason });
-    note('reload');
-    win.webContents.reload();
+    if (!verdict.reload) return;
+    if (!visible) {
+      log.info('panel reload', { reason: verdict.reason });
+      note('reload');
+      win.webContents.reload();
+      return;
+    }
+    reviving = true;
+    try {
+      if ((await scrape.hasDraft(win.webContents)) || !showing || opening) return;
+      log.info('panel reload', { reason: verdict.reason, open: true });
+      note('reload');
+      await enqueue(reviveOpen);
+    } finally {
+      reviving = false;
+    }
+  }
+  const livenessTimer = setInterval(() => {
+    keepLive().catch((err) => log.warn('liveness check failed', { err }));
   }, LIVENESS_TICK_MS).unref();
   let pinState = { pins: [] };
   const sendPinState = () => {
@@ -284,7 +326,36 @@ function createPanel({
 
   // Never spawn a second window: it would carry the Facebook session with none of this
   // window's navigation policy. Messenger pages open in the panel itself, the rest externally.
+  // A call is the exception: it needs a window, or it would replace the chat list this app lives
+  // off. It is a plain one (it must be movable and closable), under the same rules as the rest:
+  // sandboxed, no preload, and it neither leaves Meta's pages nor opens windows itself.
+  const CALL_WINDOW = {
+    width: 900,
+    height: 640,
+    title: 'Call',
+    alwaysOnTop: true, // no Dock icon to find it by
+    autoHideMenuBar: true,
+    webPreferences: {
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  };
+  win.webContents.on('did-create-window', (call) => {
+    calls.add(call);
+    call.on('closed', () => calls.delete(call));
+    call.webContents.setWindowOpenHandler(({ url }) => {
+      const target = browserUrl(url);
+      if (target) shell.openExternal(target);
+      return { action: 'deny' };
+    });
+    call.webContents.on('will-navigate', guardNavigation);
+    call.webContents.on('will-redirect', guardNavigation);
+  });
   win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isCallUrl(url, site.domain))
+      return { action: 'allow', overrideBrowserWindowOptions: CALL_WINDOW };
     if (isInternal(url, site.domain))
       win.loadURL(url).catch((err) => log.debug('panel load failed', { err }));
     else {
@@ -417,7 +488,17 @@ function createPanel({
     }
   }
 
-  async function stageThread(href, bubbleBounds) {
+  // The end of an open: on screen — or, put away while it was under way, out of it, and ready
+  // for the next.
+  function finish(cancelled) {
+    if (!cancelled()) return reveal();
+    win.hide();
+    win.setOpacity(1);
+    win.setIgnoreMouseEvents(false);
+  }
+
+  async function stageThread(href, bubbleBounds, cancelled) {
+    if (cancelled()) return false;
     compact = true;
     // On screen already (another chat, or the inbox): the picture it shows is held over the
     // page while the page switches underneath, then faded, so a switch reads as a crossfade
@@ -431,23 +512,29 @@ function createPanel({
     try {
       await scrape.setCompact(win.webContents, true);
       // The slow path reloads the page, and the held picture goes with the old document.
-      const outcome = await scrape.openThread(win.webContents, href, { beforeReload: stage });
+      const outcome = await scrape.openThread(win.webContents, href, {
+        beforeReload: () => {
+          if (!cancelled()) stage();
+        },
+        cancelled,
+      });
       await scrape.setCompact(win.webContents, true);
       // Which route the open took, and whether it got there: a thread that did not land leaves
       // the list on screen in the thread's compact size, so that one is worth a warning.
       const { via, landed } = outcome || {};
-      log[landed ? 'debug' : 'warn']('thread open', {
+      log[landed || cancelled() ? 'debug' : 'warn']('thread open', {
         thread: hashHref(href),
         via,
         landed,
         covered,
+        ...(cancelled() ? { cancelled: true } : {}),
       });
       return landed;
     } finally {
       // Whatever happened, never leave the panel staged: an invisible window still swallows
       // the clicks meant for whatever is underneath it. Nor the picture held over the page.
       place(bubbleBounds);
-      reveal();
+      finish(cancelled);
       if (covered) scrape.uncover(win.webContents);
     }
   }
@@ -455,7 +542,8 @@ function createPanel({
   // Staged the same way a thread is: openInbox presses Messenger's own Back control with a
   // real input event, which a hidden window does not dispatch, so the page is rendered at
   // opacity 0 for the press and revealed after it.
-  async function stageInbox(bubbleBounds) {
+  async function stageInbox(bubbleBounds, cancelled) {
+    if (cancelled()) return;
     log.debug('inbox open', { visible: win.isVisible() });
     compact = false;
     await scrape.setCompact(win.webContents, false);
@@ -464,20 +552,47 @@ function createPanel({
     // A hidden window dispatches no input, and openInbox presses Messenger's Back control for
     // real — so a hidden panel is rendered at opacity 0 for the press. One already on screen
     // is left alone: staging it would blank it for the length of the press.
-    if (!win.isVisible()) stage();
+    if (!win.isVisible() && !cancelled()) stage();
     try {
       await scrape.openInbox(win.webContents);
     } finally {
       place(bubbleBounds);
-      reveal();
+      finish(cancelled);
     }
   }
 
+  // The page the user has open, loaded afresh where it is: the chat it shows (whose address
+  // alone lands on the list: scrape.openThread) or the list. Out of sight for as long as that
+  // takes, and never brought forward: the keyboard stays where it is.
+  async function reviveOpen() {
+    const cancelled = cancelledBy();
+    if (!showing) return;
+    const { pathname } = new URL(win.webContents.getURL());
+    win.setOpacity(0);
+    win.setIgnoreMouseEvents(true);
+    try {
+      if (!platformOfHref(pathname)) return await scrape.reload(win.webContents, site.home);
+      const href = pathname.replace(/\/?$/, '/');
+      const outcome = await scrape.openThread(win.webContents, href, { fresh: true, cancelled });
+      await scrape.setCompact(win.webContents, true);
+      if (!outcome.landed && !cancelled())
+        log.warn('open chat not back after a reload', { thread: hashHref(href) });
+    } finally {
+      win.setOpacity(1);
+      win.setIgnoreMouseEvents(false);
+    }
+  }
+  // Whether the panel has been put away since this was called.
+  const cancelledBy = () => {
+    const asked = putAways;
+    return () => putAways !== asked;
+  };
+
   // The inbox with Messenger's Preferences dialog up (best effort: if its menu can't be found
   // the inbox simply shows, and the gear is one click away).
-  async function stagePreferences(bubbleBounds) {
-    await stageInbox(bubbleBounds);
-    await scrape.openPreferences(win.webContents);
+  async function stagePreferences(bubbleBounds, cancelled) {
+    await stageInbox(bubbleBounds, cancelled);
+    if (!cancelled()) await scrape.openPreferences(win.webContents);
   }
 
   // Send a reply through the page without showing it: a hidden window does not dispatch the
@@ -485,12 +600,16 @@ function createPanel({
   // panel is already showing, it simply switches to that thread in view.
   async function stageReply(href, text) {
     const wasHidden = !win.isVisible();
-    if (wasHidden) stage();
+    if (wasHidden) {
+      sendingReply = true;
+      stage();
+    }
     try {
       return await scrape.sendReply(win.webContents, href, text);
     } finally {
       // Never leave the invisible window up: it would swallow clicks meant for what's under it.
       if (wasHidden) {
+        sendingReply = false;
         win.hide();
         win.setOpacity(1);
         win.setIgnoreMouseEvents(false);
@@ -520,8 +639,10 @@ function createPanel({
     follow(bubbleBounds) {
       if (win.isVisible()) place(bubbleBounds);
     },
+    // Home, from a page that is not Messenger's (a login step that leads nowhere, say).
     reload() {
-      win.webContents.reload();
+      if (isInternal(win.webContents.getURL(), site.domain)) win.webContents.reload();
+      else win.loadURL(site.home).catch((err) => log.debug('panel load failed', { err }));
     },
     readRecentChats: (limit) => scrape.readRecentChats(win.webContents, limit),
     // The chat the page is showing ({ href, name, avatarUrl }).
@@ -533,14 +654,27 @@ function createPanel({
       sendPinState();
     },
     requestRows: () => win.webContents.send(CHANNELS.PANEL_READ),
+    // Whether a page is under this panel's navigation rules: its own, or a call it opened.
+    guards: (wc) => wc === win.webContents || [...calls].some((c) => c.webContents === wc),
     session: () => win.webContents.session,
-    openThread: (href, bubbleBounds) => enqueue(() => stageThread(href, bubbleBounds)),
-    openInbox: (bubbleBounds) => enqueue(() => stageInbox(bubbleBounds)),
+    openThread: (href, bubbleBounds) => {
+      const cancelled = cancelledBy();
+      return enqueue(() => stageThread(href, bubbleBounds, cancelled));
+    },
+    openInbox: (bubbleBounds) => {
+      const cancelled = cancelledBy();
+      return enqueue(() => stageInbox(bubbleBounds, cancelled));
+    },
     // The compose button, pressed for real on the inbox the caller has just brought up.
-    newMessage: () => enqueue(() => scrape.newMessage(win.webContents)),
-    openPreferences: (bubbleBounds) => enqueue(() => stagePreferences(bubbleBounds)),
-    // Serialised with opens; the queue swallows rejections into undefined, hence `=== true`.
-    sendReply: (href, text) => enqueue(() => stageReply(href, text)).then((ok) => ok === true),
+    newMessage: () => enqueue(() => showing && scrape.newMessage(win.webContents)),
+    openPreferences: (bubbleBounds) => {
+      const cancelled = cancelledBy();
+      return enqueue(() => stagePreferences(bubbleBounds, cancelled));
+    },
+    // 'sent', 'inserted' or 'failed' (scrape.deliverReply). Serialised with opens; the queue
+    // swallows rejections into undefined.
+    sendReply: (href, text) =>
+      enqueue(() => stageReply(href, text)).then((outcome) => outcome || 'failed'),
     setOverFullscreen: (on) => joinAllSpaces(win, on, caps),
     // For good — the close guard above only yields to the app quitting — and out of everything
     // that would otherwise keep reaching for the window.

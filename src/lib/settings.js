@@ -89,6 +89,8 @@ function normalizeSettings(raw) {
   // hand-editable, so anything that is not two finite numbers reads as "no saved position".
   out.bubble = normalizePosition(src.bubble);
   out.pins = normalizePins(src.pins);
+  // Banners paused until then (lib/pause), from the bubble's menu; kept so a restart keeps it.
+  out.pausedUntil = src.pausedUntil > 0 && Number.isFinite(src.pausedUntil) ? src.pausedUntil : 0;
   return out;
 }
 
@@ -112,6 +114,7 @@ function normalizePins(raw) {
       href: p.href,
       name: typeof p.name === 'string' ? p.name : '',
       avatarUrl: typeof p.avatarUrl === 'string' ? p.avatarUrl : null,
+      ...(typeof p.avatarUrl2 === 'string' ? { avatarUrl2: p.avatarUrl2 } : {}),
     });
   }
   return out;

@@ -137,6 +137,7 @@
       }
       body.offline #disc:hover #status,
       body.reconnecting #disc:hover #status,
+      body.paused #disc:hover #status,
       body.signed-out #status {
         opacity: 1;
       }
@@ -252,6 +253,18 @@
         clip-path: inset(0 round 22px);
         opacity: 1;
       }
+      /* The banner lies over the disc, and a glass one would let it through: the mark behind the ↩. */
+      #mark {
+        transition: opacity 120ms linear;
+      }
+      body.landed #mark {
+        opacity: 0;
+      }
+      body.landed #disc {
+        background: transparent;
+        border-color: transparent;
+        box-shadow: none;
+      }
       body.landed #count {
         display: none;
       }
@@ -298,7 +311,35 @@
         object-fit: cover;
         display: block;
       }
-      .head .initial {
+      /* A group without a photo: two of its members, the first in front (as Messenger has it),
+         both inside the disc. */
+      .pair {
+        position: relative;
+        width: 100%;
+        height: 100%;
+      }
+      .av .pair img,
+      .head .pair img {
+        position: absolute;
+        box-sizing: border-box;
+        width: 58%;
+        height: 58%;
+        right: 6%;
+        top: 6%;
+        border-radius: 50%;
+        object-fit: cover;
+      }
+      .av .pair img:first-child,
+      .head .pair img:first-child {
+        z-index: 1;
+        right: auto;
+        top: auto;
+        left: 6%;
+        bottom: 6%;
+        box-shadow: 0 0 0 1.5px var(--card);
+      }
+      .head .initial,
+      .av .initial {
         width: 100%;
         height: 100%;
         display: flex;
@@ -308,6 +349,9 @@
           600 15px -apple-system,
           system-ui,
           sans-serif;
+      }
+      .av .initial {
+        font-size: 13px;
       }
       /* The inbox is the one paper disc in the column, so it never reads as another contact: a
        tray glyph in graphite, and a caption on a graphite chip beside it (the side away from the
@@ -716,6 +760,7 @@
     </div>
     <script src="drafts.js"></script>
     <script src="banner-queue.js"></script>
+    <script src="keys.js"></script>
     <script src="bubble-renderer.js"></script>
   </body>
 </html>

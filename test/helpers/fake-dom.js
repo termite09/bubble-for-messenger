@@ -1,5 +1,5 @@
 // The least DOM a row reader needs: elements with attributes, children and a computed style,
-// and querySelector(All) over simple selectors — `tag`, `.class`, `[attr]`, `[attr="v"]`,
+// and querySelector(All) over simple selectors — `tag`, `.class`, `[attr]`, `[attr="v"]`, `[attr*="v"]`,
 // `tag[attr="v"]`, comma lists, and one descendant combinator (`a b`). Installs `document` and
 // `getComputedStyle` as globals for the duration of `withDocument`.
 
@@ -40,6 +40,9 @@ function el(tagName, attrs = {}, children = [], { style = {}, scroll = null, rec
     get alt() {
       return node.attrs.alt || '';
     },
+    get href() {
+      return node.attrs.href || '';
+    },
     get src() {
       return node.attrs.src || '';
     },
@@ -68,10 +71,10 @@ function matchesSimple(node, simple) {
   for (const cls of m[2].match(/\.[\w-]+/g) || [])
     if (!node.classList.includes(cls.slice(1))) return false;
   for (const attr of m[2].match(/\[[^\]]+\]/g) || []) {
-    const a = /^\[([\w-]+)(?:="?([^"\]]*)"?)?\]$/.exec(attr);
+    const a = /^\[([\w-]+)(?:(\*?)="?([^"\]]*)"?)?\]$/.exec(attr);
     const v = node.getAttribute(a[1]);
     if (v === null) return false;
-    if (a[2] !== undefined && v !== a[2]) return false;
+    if (a[3] !== undefined && !(a[2] ? v.includes(a[3]) : v === a[3])) return false;
   }
   return true;
 }

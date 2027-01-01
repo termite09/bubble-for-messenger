@@ -8,12 +8,15 @@ const { PAD, FAN_ITEM } = require('../src/lib/layout');
 const { capabilities } = require('../src/lib/platform');
 
 const makeBubble = (overrides = {}) => {
-  const calls = { click: 0, close: [], moved: [], dismiss: 0 };
+  const calls = { click: 0, close: [], moved: [], resting: [], dismiss: 0 };
   const bubble = createBubble({
     position: { x: 1380, y: 800 },
     onClick: () => calls.click++,
     onClose: (why) => calls.close.push(why),
-    onMoved: (p) => calls.moved.push(p),
+    onMoved: (p, resting) => {
+      calls.moved.push(p);
+      calls.resting.push(resting);
+    },
     onContextMenu() {},
     onHeadMenu() {},
     onOpenChat() {},
@@ -241,4 +244,171 @@ test('recover logs what it found, then shows the bubble on this desktop and re-l
   const [line] = lines.filter((l) => l.msg === 'bubble recovered');
   assert.equal(line.by, 'second-launch');
   assert.equal(line.before.visible, false);
+});
+
+// A crashed page left nothing on screen, and nothing noticed: the window was still "visible".
+test('a bubble page that dies is loaded again, folded', async () => {
+  const { bubble, win } = makeBubble();
+  const before = win.getBounds();
+  bubble.expand([{ href: '/t/1/', name: 'A' }]);
+  win.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(win.webContents.reloads, 1);
+  assert.equal(bubble.isExpanded(), false);
+  assert.deepEqual(win.getBounds(), before);
+});
+
+test('a page that does not answer twice running is reloaded; once is let pass', async () => {
+  const { lines, log } = recorder();
+  const { bubble, win } = makeBubble({ log });
+  win.webContents.executeJavaScript = () => Promise.reject(new Error('gone'));
+  await bubble.check();
+  assert.equal(win.webContents.reloads, undefined);
+  await bubble.check();
+  assert.equal(win.webContents.reloads, 1);
+  assert.equal(lines.filter((l) => l.msg === 'bubble not showing').length, 1);
+});
+
+// The ✕ needs a longer rest than the saved position did, so quitting by it moved the bubble's
+// home to the ✕.
+test('a drag reports its places as passing, and only where the disc comes to rest as resting', async () => {
+  const dismiss = { show() {}, hide() {}, setHot() {}, isOver: () => true };
+  const { win, calls } = makeBubble({ dismiss });
+  electron.screen.cursor = { x: 1400, y: 820 };
+  electron.ipcMain.emit(CHANNELS.BUBBLE_DRAG_START, from(win));
+  electron.screen.cursor = { x: 1100, y: 820 };
+  await new Promise((r) => setTimeout(r, 450)); // armed
+  electron.ipcMain.emit(CHANNELS.BUBBLE_DRAG_END, from(win));
+  assert.equal(calls.dismiss, 1);
+  assert.ok(calls.resting.length > 0);
+  assert.ok(calls.resting.every((r) => r === false));
+});
+
+test('a drag let go exactly at its resting place is still reported as resting', async () => {
+  const { win, calls } = makeBubble();
+  electron.screen.cursor = { x: 1400, y: 820 };
+  electron.ipcMain.emit(CHANNELS.BUBBLE_DRAG_START, from(win));
+  electron.screen.cursor = { x: 1400, y: 700 }; // straight up: x is already the edge's
+  await new Promise((r) => setTimeout(r, 40));
+  electron.ipcMain.emit(CHANNELS.BUBBLE_DRAG_END, from(win));
+  await new Promise((r) => setTimeout(r, 320));
+  assert.equal(calls.resting.at(-1), true);
+  assert.equal(calls.moved.at(-1).y, 680);
+});
+
+// The menu takes the release that would have ended the drag.
+test('the menu opening ends a drag', async () => {
+  const { win, calls } = makeBubble();
+  electron.screen.cursor = { x: 1400, y: 820 };
+  electron.ipcMain.emit(CHANNELS.BUBBLE_DRAG_START, from(win));
+  electron.ipcMain.emit(CHANNELS.BUBBLE_CONTEXT_MENU, from(win));
+  electron.screen.cursor = { x: 900, y: 500 };
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual(calls.moved, []);
+});
+
+test('the shield covers every display', () => {
+  const [main] = electron.screen.displays;
+  const second = { id: 2, bounds: { x: 1440, y: 0, width: 1920, height: 1080 } };
+  electron.screen.displays = [main, second];
+  try {
+    const { bubble, calls } = makeBubble();
+    const known = new Set(electron.windows);
+    bubble.expand([{ href: '/t/1/', name: 'A' }]);
+    const shields = electron.windows.filter((w) => !known.has(w));
+    assert.deepEqual(
+      shields.map((w) => w.getBounds()),
+      [main.bounds, second.bounds],
+    );
+    electron.ipcMain.emit(CHANNELS.SHIELD_CLICK, from(shields[1]));
+    assert.deepEqual(calls.close, ['shield']);
+    assert.ok(shields.every((w) => !w.visible));
+    electron.screen.displays = [main]; // the second is unplugged
+    bubble.expand([{ href: '/t/1/', name: 'A' }]);
+    assert.deepEqual(
+      shields.map((w) => w.visible),
+      [true, false],
+    );
+  } finally {
+    electron.screen.displays = [main];
+  }
+});
+
+// Opening Bubble again recovers it and then puts the stack up: a page still loading would miss it.
+test('recover waits for a reloaded page before it answers', async () => {
+  const { bubble, win } = makeBubble();
+  win.webContents.executeJavaScript = () => Promise.reject(new Error('gone'));
+  let loaded = false;
+  win.webContents.reload = () =>
+    setTimeout(() => {
+      loaded = true;
+      win.webContents.emit('did-finish-load');
+    }, 30);
+  await bubble.recover('second-launch');
+  assert.equal(loaded, true);
+});
+
+// A hung page has to be killed before it can be reloaded, and that is not a crash to back off
+// from: recovering waits for it.
+test('a hung page is replaced at once, even soon after a crash', async () => {
+  const { bubble, win } = makeBubble();
+  const gone = () => win.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+  gone();
+  gone();
+  gone();
+  await new Promise((r) => setTimeout(r, 20));
+  const before = win.webContents.reloads || 0;
+  win.webContents.executeJavaScript = () => new Promise(() => {}); // hangs
+  await bubble.recover('second-launch');
+  assert.equal(win.webContents.reloads, before + 1);
+});
+
+test('nothing is sent to a page that has crashed', () => {
+  const { bubble, win } = makeBubble();
+  win.webContents.crashed = true;
+  const before = win.webContents.sent.length;
+  bubble.setActive('/t/1/');
+  assert.equal(win.webContents.sent.length, before);
+});
+
+// ---- Put away with the ✕ -----------------------------------------------------------------------
+// The ✕ used to quit the app, and with it every message until someone thought to open it again.
+const dropOnTarget = async (win) => {
+  electron.screen.cursor = { x: 1400, y: 820 };
+  electron.ipcMain.emit(CHANNELS.BUBBLE_DRAG_START, from(win));
+  electron.screen.cursor = { x: 700, y: 820 };
+  await new Promise((r) => setTimeout(r, 450));
+  electron.ipcMain.emit(CHANNELS.BUBBLE_DRAG_END, from(win));
+};
+const target = { show() {}, hide() {}, setHot() {}, isOver: () => true };
+
+test('the ✕ hides the bubble, which is not mistaken for one gone missing', async () => {
+  const { lines, log } = recorder();
+  const { bubble, win } = makeBubble({ dismiss: target, log });
+  await dropOnTarget(win);
+  assert.equal(win.visible, false);
+  assert.equal(bubble.isAway(), true);
+  await bubble.check();
+  await bubble.check();
+  assert.equal(win.visible, false);
+  assert.equal(lines.filter((l) => l.msg === 'bubble not showing').length, 0);
+});
+
+test('it comes back where it was before the drag, once', async () => {
+  const { bubble, win } = makeBubble({ dismiss: target });
+  const home = win.getBounds();
+  await dropOnTarget(win);
+  assert.equal(bubble.comeBack(), true);
+  assert.equal(win.visible, true);
+  assert.equal(bubble.isAway(), false);
+  assert.deepEqual(win.getBounds(), home);
+  assert.equal(bubble.comeBack(), false); // it was not away
+});
+
+test('recovering the bubble brings it back from the ✕ too', async () => {
+  const { bubble, win } = makeBubble({ dismiss: target });
+  await dropOnTarget(win);
+  await bubble.recover('second-launch');
+  assert.equal(win.visible, true);
+  assert.equal(bubble.isAway(), false);
 });

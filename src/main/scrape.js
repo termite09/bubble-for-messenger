@@ -7,6 +7,7 @@ const { nameFromTitle } = require('../lib/unread');
 const { ROW_READER_SOURCE, rowReaderSource } = require('../lib/rows');
 const { THREAD_CARD_SOURCE } = require('../lib/fit');
 const { decideReply, REPLY_BUDGET_MS, REPLY_POLL_MS } = require('../lib/reply');
+const { signingIn } = require('../lib/status');
 const tokens = require('../lib/tokens');
 
 // Runs inside messenger.com: the chat-list reader from lib/rows.
@@ -200,6 +201,16 @@ async function pressControl(wc, findExpr, opts) {
   return true;
 }
 
+// The same, for a control that is still on its way: the inbox slides in after Back, a menu
+// animates open, and until then the control is covered.
+async function pressWhenReady(wc, findExpr, timeout = 3000) {
+  let point = null;
+  await waitUntil(async (w) => Boolean((point = await pointOf(w, findExpr))), wc, timeout);
+  if (!point) return false;
+  click(wc, point);
+  return true;
+}
+
 async function waitUntil(check, wc, timeout) {
   const start = Date.now();
   while (Date.now() - start < timeout) {
@@ -240,7 +251,8 @@ async function backToList(wc) {
   return ok;
 }
 
-const waitForThread = (wc, timeout = 4000) => waitUntil(threadShowing, wc, timeout);
+const THREAD_TIMEOUT_MS = 4000;
+const waitForThread = (wc, timeout = THREAD_TIMEOUT_MS) => waitUntil(threadShowing, wc, timeout);
 
 // Open a conversation. At the panel's narrow width Messenger only slides into a thread on a
 // *trusted* click of its list row — a synthetic a.click() or a URL load just highlights it — so
@@ -250,29 +262,41 @@ const waitForThread = (wc, timeout = 4000) => waitUntil(threadShowing, wc, timeo
 // Reports which route it took and whether the thread is showing at the end (`landed`): a
 // caller that reveals the panel regardless can then say what it revealed.
 // `beforeReload` is called just before the last resort replaces the document — and with it
-// anything the caller put over the page (see cover).
-async function openThread(wc, href, { beforeReload = () => {} } = {}) {
+// anything the caller put over the page (see cover). `fresh` goes straight to that reload, for a
+// page whose connection is dead. `cancelled` is asked between steps: an open the user has since
+// put away stops there, rather than holding up the next one.
+async function openThread(
+  wc,
+  href,
+  { beforeReload = () => {}, fresh = false, cancelled = () => false } = {},
+) {
   let via = 'row';
-  let point = await rowPoint(wc, href);
-  if (!point && (await backToList(wc))) {
+  const landedOr = (check) => async (w) => cancelled() || (await check(w));
+  const landed = async () =>
+    (await waitUntil(landedOr(threadShowing), wc, THREAD_TIMEOUT_MS)) && !cancelled();
+  let point = fresh ? null : await rowPoint(wc, href);
+  if (cancelled()) return { via, landed: false };
+  if (!fresh && !point && (await backToList(wc))) {
     via = 'back'; // fast client-side path
     point = await rowPoint(wc, href);
   }
+  if (cancelled()) return { via, landed: false };
   if (!point) {
     via = 'reload'; // last resort: the thread's address lands on the list, row highlighted
     beforeReload();
     await reload(wc, 'https://www.messenger.com' + href);
-    await waitUntil(listInteractive, wc, LIST_TIMEOUT_MS); // its rows render after the load
+    await waitUntil(landedOr(listInteractive), wc, LIST_TIMEOUT_MS); // its rows render after the load
     point = await rowPoint(wc, href);
   }
-  if (!point) return { via, landed: false };
+  if (!point || cancelled()) return { via, landed: false };
   click(wc, point);
-  if (await waitForThread(wc)) return { via, landed: true };
+  if (await landed()) return { via, landed: true };
+  if (cancelled()) return { via, landed: false };
   // A click that lands while the list is still sliding in only highlights the row; once more.
   point = await rowPoint(wc, href);
   if (!point) return { via, landed: false };
   click(wc, point);
-  return { via, landed: await waitForThread(wc) };
+  return { via, landed: await landed() };
 }
 
 // The picture the panel was showing, held over the page while the page switches chats
@@ -402,7 +426,8 @@ const replyActions = makeReplyActions(COMPOSER);
 
 // Put `text` in the thread's composer and send it, polling the page into the reply state
 // machine until it reports success or failure. Assumes the page is already being put on the
-// thread (sendReply does that). Never sends anywhere but the target thread.
+// thread (sendReply does that). Never sends anywhere but the target thread. Resolves to what
+// became of the text: 'sent'; 'inserted', seen in the composer but not sent; or 'failed'.
 async function deliverReply(
   wc,
   href,
@@ -411,9 +436,11 @@ async function deliverReply(
 ) {
   const deadline = now() + REPLY_BUDGET_MS;
   let phase = 'waiting';
+  let unsent = 'failed'; // what to answer should it stop here
   for (;;) {
     const snapshot = await actions.snapshot(wc, href, text);
-    if (!snapshot) return false;
+    if (!snapshot) return unsent;
+    if (phase !== 'waiting' && snapshot.onThread && snapshot.draftMatches) unsent = 'inserted';
     const decision = decideReply(phase, snapshot, now() >= deadline);
     phase = decision.phase;
     switch (decision.action) {
@@ -421,17 +448,17 @@ async function deliverReply(
         await wait(REPLY_POLL_MS);
         break;
       case 'insert':
-        if (!(await actions.insert(wc, text, href))) return false;
+        if (!(await actions.insert(wc, text, href))) return unsent;
         await wait(REPLY_POLL_MS);
         break;
       case 'send':
-        if (!(await actions.send(wc))) return false;
+        if (!(await actions.send(wc))) return unsent;
         await wait(REPLY_POLL_MS);
         break;
       case 'success':
-        return true;
+        return 'sent';
       default:
-        return false;
+        return unsent;
     }
   }
 }
@@ -439,6 +466,21 @@ async function deliverReply(
 async function sendReply(wc, href, text) {
   await openThread(wc, href);
   return deliverReply(wc, href, text);
+}
+
+// Something on the page a reload would throw away: text in a composer, or a login being filled
+// in. A page that does not answer holds nothing that could be saved.
+function hasDraft(wc) {
+  return run(
+    wc,
+    `(() => {
+    if (document.querySelector('input[type="password"]')) return true;
+    return [...document.querySelectorAll('[contenteditable="true"][role="textbox"]')]
+      .some((el) => (el.textContent || '').trim() !== '');
+  })()`,
+  )
+    .then((found) => found === true)
+    .catch(() => false);
 }
 
 // Compact mode fits Messenger's chat to the panel: the inbox switcher rail is hidden (it does
@@ -537,15 +579,13 @@ const GEAR = `[...document.querySelectorAll('[aria-label]')].find((e) => /Settin
 const PREFERENCES_ITEM = `[...document.querySelectorAll('[role="menuitem"]')].find((e) => /^Preferences/.test(e.innerText))`;
 
 async function openPreferences(wc) {
-  if (!(await pressControl(wc, GEAR))) return false;
-  // The menu animates in; wait for the item to be pressable rather than for a fixed delay.
-  const ready = await waitUntil((w) => pointOf(w, PREFERENCES_ITEM).then(Boolean), wc, 3000);
-  if (!ready) return false;
-  return pressControl(wc, PREFERENCES_ITEM);
+  return (await pressWhenReady(wc, GEAR)) && pressWhenReady(wc, PREFERENCES_ITEM);
 }
 
 // Back to the chat list. In the narrow layout an open thread shows a Back button.
+// A login or security-check page is left where it is: loading over it loses the user's step.
 async function openInbox(wc) {
+  if (signingIn(wc.getURL())) return;
   if (!onMessenger(wc)) return wc.loadURL('https://www.messenger.com/').catch(() => {});
   await pressControl(wc, `document.querySelector('[aria-label="Back"]')`);
 }
@@ -555,7 +595,7 @@ async function openInbox(wc) {
 const COMPOSE = `document.querySelector('[aria-label="New message"]') ||
                  document.querySelector('[aria-label="Start a new message"]') ||
                  document.querySelector('[aria-label="Compose"]')`;
-const newMessage = (wc) => pressControl(wc, COMPOSE);
+const newMessage = (wc) => pressWhenReady(wc, COMPOSE);
 
 module.exports = {
   run,
@@ -577,6 +617,7 @@ module.exports = {
   setCompact,
   setFrame,
   setTheme,
+  hasDraft,
   sendReply,
   deliverReply,
   replyActions,

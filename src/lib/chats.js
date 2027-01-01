@@ -1,6 +1,7 @@
 // The chat state and its transitions, pure: what the recent list last said, which chat is
 // open, which one was put away. main.js holds one state object and calls these.
 const { reopenOpen } = require('./recent');
+const { pictureKey } = require('./pictures');
 
 const initialState = () => ({
   recent: [], // rows from the list, each with its avatar data URL
@@ -11,10 +12,28 @@ const initialState = () => ({
   lastChat: null, // { href, closedAt }: put away, one disc click from reopening for a while
 });
 
+// Which picture a head wears, and whether it could be had: a row read with the wrong one is put
+// right by the next read.
+const pictureOf = (r) => [
+  pictureKey(r.avatarUrl),
+  Boolean(r.avatar),
+  pictureKey(r.avatarUrl2),
+  Boolean(r.avatar2),
+];
 const fullKey = (rows) =>
-  JSON.stringify(rows.map((r) => [r.href, r.name, r.unread, r.preview, r.time, Boolean(r.avatar)]));
+  JSON.stringify(
+    rows.map((r) => [
+      r.href,
+      r.name,
+      r.unread,
+      r.preview,
+      r.time,
+      Boolean(r.muted),
+      ...pictureOf(r),
+    ]),
+  );
 const displayKeyOf = (rows) =>
-  JSON.stringify(rows.map((r) => [r.href, r.name, r.unread, Boolean(r.avatar)]));
+  JSON.stringify(rows.map((r) => [r.href, r.name, r.unread, ...pictureOf(r)]));
 
 const unchanged = (state) => ({ state, landed: null, changed: false, displayChanged: false });
 
@@ -22,8 +41,11 @@ const unchanged = (state) => ({ state, landed: null, changed: false, displayChan
 // empty list is not trusted over a non-empty one either: it is what a page mid-reload says.
 // `landed` is the chat that just turned unread with someone else's message — never the user's
 // own (Messenger's "You: …", or a thread bolded for another reason), and never one the user
-// can see: the panel showing the inbox, or that chat. With the panel on another chat it lands.
-const OWN_MESSAGE = /^You\b/;
+// can see: the panel showing the inbox, or that chat; nor one from a chat they muted. With the panel on another chat it lands.
+// "You: …", and the lines Messenger writes for what the user did. Not merely a leading "You":
+// "You there?" is a friend's.
+const OWN_MESSAGE =
+  /^You(:|\s+(sent (an?|\d+) |unsent a message|reacted |replied to |forwarded an? |started an? ))/;
 function reduceRecent(state, rows, { visible }) {
   if (!rows) return unchanged(state);
   // An empty list is never a reading: a page mid-load pushes one before its rows render. (So
@@ -36,7 +58,7 @@ function reduceRecent(state, rows, { visible }) {
   const landed = state.seeded
     ? rows.find((r, i) => {
         const old = before.get(r.href);
-        if (!r.unread || OWN_MESSAGE.test(r.preview) || seen(r)) return false;
+        if (!r.unread || r.muted || OWN_MESSAGE.test(r.preview) || seen(r)) return false;
         return old ? !old.unread || old.preview !== r.preview : i === 0;
       }) || null
     : null;
@@ -49,6 +71,14 @@ function reduceRecent(state, rows, { visible }) {
   };
 }
 
+// What is saved of a chat when it is pinned.
+const pinOf = ({ href, name, avatarUrl, avatarUrl2 }) => ({
+  href,
+  name,
+  avatarUrl: avatarUrl || null,
+  ...(avatarUrl2 ? { avatarUrl2 } : {}),
+});
+
 // A pinned chat that is in the list again keeps its saved name and picture URL fresh, so it
 // still shows after the old picture URL has expired.
 function refreshPins(pins, recent) {
@@ -56,9 +86,10 @@ function refreshPins(pins, recent) {
   let changed = false;
   const next = pins.map((p) => {
     const r = byHref.get(p.href);
-    if (!r || (r.name === p.name && r.avatarUrl === p.avatarUrl)) return p;
+    const same = (k) => (r[k] || null) === (p[k] || null);
+    if (!r || ['name', 'avatarUrl', 'avatarUrl2'].every(same)) return p;
     changed = true;
-    return { href: p.href, name: r.name, avatarUrl: r.avatarUrl };
+    return pinOf(r);
   });
   return { pins: changed ? next : pins, changed };
 }
@@ -67,7 +98,7 @@ function refreshPins(pins, recent) {
 // landed last and is still unread (someone else's, never the user's own); before anything has
 // landed, the top unread chat. Returns { href } or null.
 function pickUnread({ recent, landed }) {
-  const received = (r) => Boolean(r && r.unread && !OWN_MESSAGE.test(r.preview));
+  const received = (r) => Boolean(r && r.unread && !r.muted && !OWN_MESSAGE.test(r.preview));
   if (landed && received(recent.find((r) => r.href === landed.href))) return { href: landed.href };
   const top = recent.find(received);
   return top ? { href: top.href } : null;
@@ -90,6 +121,7 @@ const discClick = (state, now, seconds) =>
 module.exports = {
   initialState,
   reduceRecent,
+  pinOf,
   refreshPins,
   openChat,
   closeChat,

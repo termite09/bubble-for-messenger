@@ -18,7 +18,7 @@ let pitch = 52;
 // Drag/click are resolved in the main process (it polls the cursor while the button is down);
 // CSS drag regions can't be used because they swallow click events on macOS.
 disc.addEventListener('mousedown', (e) => {
-  if (e.button === 0) window.bubbleApi.dragStart();
+  if (startsDrag(e, navigator.platform)) window.bubbleApi.dragStart();
 });
 window.addEventListener('mouseup', (e) => {
   if (e.button === 0) window.bubbleApi.dragEnd();
@@ -58,6 +58,8 @@ const countText = (n) => (n > 9 ? '9+' : String(n));
 let platformLabel = 'Messenger';
 let badge = 0;
 let lastStatus = { connection: 'online', signedOut: false };
+const clock = (t) => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const pausedText = (until) => 'Banners paused until ' + clock(until);
 // The pill and the status chip are hidden from readers; the face's own name says what they say.
 function describeFace() {
   const parts = [platformLabel];
@@ -65,6 +67,7 @@ function describeFace() {
   if (lastStatus.signedOut) parts.push('signed out');
   else if (lastStatus.connection === 'offline') parts.push('offline');
   else if (lastStatus.connection === 'reconnecting') parts.push('reconnecting');
+  if (lastStatus.pausedUntil) parts.push(pausedText(lastStatus.pausedUntil));
   face.setAttribute('aria-label', parts.join(', '));
 }
 function setBadge(n) {
@@ -103,16 +106,29 @@ function pulse() {
   }
 }
 
-function fillAvatar(target, item) {
-  target.replaceChildren();
-  if (item.avatar) {
-    const img = document.createElement('img');
-    img.src = item.avatar;
-    img.alt = '';
-    target.appendChild(img);
+// What a chat looks like: its picture; the two faces of a group that has none of its own, as
+// Messenger shows it; or an initial.
+function pictureEl(src) {
+  const img = document.createElement('img');
+  img.src = src;
+  img.alt = '';
+  return img;
+}
+function faceEl(item) {
+  const pictures = [item.avatar, item.avatar2].filter(Boolean);
+  if (pictures.length === 1) return pictureEl(pictures[0]);
+  const div = document.createElement('div');
+  if (pictures.length) {
+    div.className = 'pair';
+    div.append(...pictures.map(pictureEl));
   } else {
-    target.textContent = item.name.slice(0, 1).toUpperCase();
+    div.className = 'initial';
+    div.textContent = item.name.slice(0, 1).toUpperCase();
   }
+  return div;
+}
+function fillAvatar(target, item) {
+  target.replaceChildren(faceEl(item));
 }
 
 // A head: the contact's photo filling a 44px disc, name as the tooltip, blue dot when unread.
@@ -180,22 +196,10 @@ function updateHead(el, item) {
     'aria-label',
     item.name + (item.unread ? ', unread' : '') + (item.pinned ? ', pinned' : ''),
   );
-  const face = el.firstChild;
-  if (item.avatar) {
-    if (face.tagName !== 'IMG') {
-      const img = document.createElement('img');
-      img.alt = '';
-      face.replaceWith(img);
-    }
-    if (el.firstChild.src !== item.avatar) el.firstChild.src = item.avatar;
-  } else {
-    if (face.tagName !== 'DIV') {
-      const d = document.createElement('div');
-      face.replaceWith(d);
-    }
-    el.firstChild.className = 'initial';
-    el.firstChild.textContent = item.name.slice(0, 1).toUpperCase();
-  }
+  // Only a face that changed is drawn again.
+  const worn = [item.avatar, item.avatar2, item.avatar || item.avatar2 ? '' : item.name];
+  if (!el.worn || worn.some((v, i) => v !== el.worn[i])) el.firstChild.replaceWith(faceEl(item));
+  el.worn = worn;
   return el;
 }
 
@@ -385,7 +389,7 @@ function showBanner(item) {
   landedInput.placeholder = 'Reply to ' + item.name;
   landedInput.setAttribute('aria-label', 'Reply to ' + item.name);
   body.classList.add('landed');
-  fold(item.hold || 4000);
+  fold(item.hold || bannerTime(landedSub.textContent));
 }
 // Clicking the banner opens that conversation. It lives inside the disc, so stop the press
 // from starting a drag and the release from counting as a disc click.
@@ -435,6 +439,7 @@ landedReply.addEventListener('click', (e) => {
 });
 landedInput.addEventListener('click', (e) => e.stopPropagation());
 landedInput.addEventListener('keydown', (e) => {
+  if (isComposing(e)) return;
   if (e.key === 'Escape') {
     e.preventDefault();
     drafts.drop(landedHref);
@@ -445,7 +450,7 @@ landedInput.addEventListener('keydown', (e) => {
   e.preventDefault();
   const text = landedInput.value.trim();
   if (!text) return;
-  drafts.drop(landedHref); // sent, or — should it fail — waiting in the chat's own composer
+  drafts.keep(landedHref, text); // until it is known where it ended up (replyResult)
   sending = true;
   closeReply();
   body.classList.add('sending');
@@ -455,7 +460,7 @@ landedInput.addEventListener('keydown', (e) => {
   // Main answers within its 12 s budget; should the answer never come (a crashed page, say),
   // the banner must not stay mute forever.
   clearTimeout(sendTimer);
-  sendTimer = setTimeout(() => replyResult(false), 30000);
+  sendTimer = setTimeout(() => replyResult('failed'), 30000);
 });
 landedInput.addEventListener('blur', () => {
   if (!replying()) return; // Enter and Esc put the field away themselves
@@ -465,18 +470,23 @@ landedInput.addEventListener('blur', () => {
   fold(text.trim() ? 4000 : 300);
 });
 let sendTimer;
-function replyResult(ok) {
+// 'sent', 'inserted' (in the chat's composer, unsent) or 'failed' (kept here: drafts.js).
+function replyResult(outcome) {
   if (!sending) return;
   clearTimeout(sendTimer);
   sending = false;
+  drafts.settle(landedHref, outcome);
+  const ok = outcome === 'sent';
   body.classList.remove('sending');
   body.classList.add(ok ? 'sent' : 'failed');
   // A tick, and where the reply went (a click opens it); a failure stays long enough to read,
   // and says where the text went.
   landedSub.textContent = ok
     ? 'Sent — click to see it in the chat'
-    : 'Couldn’t send — your text is in the chat';
-  fold(ok ? 2500 : 4000);
+    : outcome === 'inserted'
+      ? 'Couldn’t send — your text is in the chat'
+      : 'Couldn’t send — click here to try again';
+  fold(ok ? 2500 : outcome === 'inserted' ? 4000 : 30000);
 }
 window.bubbleApi.onReplyResult(replyResult);
 
@@ -498,7 +508,10 @@ function setStatus(st) {
   body.classList.toggle('offline', st.connection === 'offline');
   body.classList.toggle('reconnecting', st.connection === 'reconnecting');
   body.classList.toggle('signed-out', Boolean(st.signedOut));
-  statusEl.textContent = st.signedOut ? 'Sign in' : words[st.connection] || '';
+  body.classList.toggle('paused', Boolean(st.pausedUntil));
+  statusEl.textContent = st.signedOut
+    ? 'Sign in'
+    : words[st.connection] || (st.pausedUntil ? pausedText(st.pausedUntil) : '');
   describeFace();
 }
 window.bubbleApi.onStatus(setStatus);

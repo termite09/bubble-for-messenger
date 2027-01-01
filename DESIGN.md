@@ -268,7 +268,7 @@ A head the user pinned (right-click → Pin): the same disc, with a 16px Paper p
 The pin badge, in the panel: a 28px Graphite disc (hairline, Lift) with the pin glyph in Ash, Paper with a Graphite glyph when the chat is pinned. It rides the inbox row under the pointer, at the foot of the row's picture on the left (clear of the row's own controls on the right). One click pins or unpins; an open chat is pinned from its head in the stack. Drawn by the app, not the site; the same on both platforms.
 
 ### Landed banner
-"A message landed": the disc lengthens into a banner for four seconds, then folds back.
+"A message landed": the disc lengthens into a banner for four seconds (up to ten for a long message), then folds back. The mark and the disc's own card step aside while it is up, so nothing shows through a glass banner.
 - **Shape:** 252 wide, 44px tall for a one-line message and taller for a longer one (the message wraps to at most six lines), 22px radius, same material; hung from or standing on the disc's row (−1px, so its hairline coincides with the disc's) on the side away from the screen edge; padding 5px 14px 5px 5px so the avatar sits where the mark was.
 - **Content:** a grid — 32px avatar spanning two rows, held to the disc's own row (the foot when the banner hangs from the disc, the top when it stands on it) so on a long message it still sits where the mark was; name (Title 600), the literal "now" (Label Ash) and the drawn reply arrow on the first row; the message (Body Ash, "New message" when none) across the second. The banner is a polite live region, so a reader hears the message land.
 - **Motion:** `clip-path` from the disc's circle to the full pill over 220ms on the ease-out-quint curve; opacity 0→1 over 120ms linear. Hides the count pill while visible. Auto-folds after 4000ms; hovering holds it, and it folds 1500ms after the cursor leaves.
@@ -294,7 +294,7 @@ The conversation sheet: messenger.com framed, not restyled.
 The three panes' switch, in the segmented control's clothes: real tabs (buttons in a tablist), so Left/Right move along them and choose, and Tab leaves the bar. The chosen tab, like the chosen segment of any segmented control, holds the active state — the raised tone and the 28% hairline inset, as an open chat's head does; the tone alone is 1.1–1.2:1 against the card. Focus is the 45% hairline inset. Each row names its control by its label and describes it by its ash line (`aria-labelledby` / `aria-describedby`), so a reader hears the two apart.
 
 ### Dismiss target
-The ✕ that appears at the bottom of the display while dragging; dropping the disc on it quits.
+The ✕ that appears at the bottom of the display while dragging; dropping the disc on it hides the bubble until the next message.
 - **Shape:** 56px circle (radius 28px), Graphite, hairline, Lift; a 22px inline SVG ✕ stroked 2px in Paper.
 - **Armed:** when the dragged disc's centre is within range, the target scales to 1.2 over 220ms on the ease-out-quint curve and inverts: Paper fill, Graphite stroke, background and stroke crossfading over 120ms linear.
 

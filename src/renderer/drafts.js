@@ -13,6 +13,11 @@ function createDrafts(limit = 10) {
       if (byHref.size > limit) byHref.delete(byHref.keys().next().value);
     },
     drop: (href) => byHref.delete(href),
+    // What became of a reply: 'sent', 'inserted' (left unsent in the chat's own composer), or
+    // 'failed' (it never got there) — then this is the only copy, and it stays.
+    settle(href, outcome) {
+      if (outcome !== 'failed') byHref.delete(href);
+    },
   };
 }
 

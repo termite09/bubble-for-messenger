@@ -5,6 +5,7 @@ const { bubbleLayout, stackBounds, resizeAnchor, BASE } = require('../lib/bubble
 const dragLib = require('../lib/drag');
 const { isThreadHref } = require('../lib/recent');
 const { validReply } = require('../lib/reply');
+const { errorRetryDelay } = require('../lib/refresh');
 const { BUBBLE_SIZES } = require('../lib/settings');
 const { CAPS } = require('../lib/platform');
 const { joinAllSpaces } = require('./workspaces');
@@ -14,6 +15,8 @@ const { createShield } = require('./shield');
 const COLLAPSE_MS = 240; // the fold transition is 220ms
 const CHECK_MS = 60 * 1000; // how often the bubble checks that it is still on screen
 const PAGE_ANSWER_MS = 2000;
+const NO_ANSWER = 'no answer';
+const CALM_MS = 10 * 60 * 1000; // this long without a crash, the next reload is immediate again
 const noLog = { debug() {}, info() {}, warn() {}, error() {} };
 
 // Where the page draws the disc, and how big the page is: whether the disc is on screen.
@@ -27,9 +30,10 @@ const PAGE_PROBE = `(() => {
   };
 })()`;
 // A disc with no part inside the page's viewport is not on screen. A page that could not be
-// asked says nothing either way.
+// asked says nothing either way — the first time (see check).
+const answered = (page) => Boolean(page && page.disc);
 const discInside = (page) => {
-  if (!page || !page.disc) return true;
+  if (!answered(page)) return true;
   const { left, top, width, height } = page.disc;
   return (
     width > 0 &&
@@ -129,9 +133,9 @@ function createBubble({
   });
 
   // Every push to the page goes through here: none after the window is gone (the app quitting
-  // while a page still reports).
+  // while a page still reports), nor to a page that crashed: the next one asks for what it missed.
   const send = (channel, ...args) => {
-    if (!win.isDestroyed()) win.webContents.send(channel, ...args);
+    if (!win.isDestroyed() && !win.webContents.isCrashed()) win.webContents.send(channel, ...args);
   };
 
   const bounds = () => ({ x: anchor.x, y: anchor.y, width: SIZE, height: SIZE });
@@ -164,11 +168,12 @@ function createBubble({
     return l;
   }
 
-  function moveTo(x, y) {
+  // `resting`: a place the disc stays, worth remembering — not one it passes in a drag.
+  function moveTo(x, y, resting = true) {
     anchor.x = x;
     anchor.y = y;
     applyBounds();
-    onMoved({ x, y });
+    onMoved({ x, y }, resting);
   }
 
   // Ease the disc to a resting x (edge snap) on the system curve, its place read off the clock
@@ -184,7 +189,7 @@ function createBubble({
     const startX = anchor.x;
     const y = anchor.y;
     if (reducedMotion() || startX === targetX) {
-      if (startX !== targetX) moveTo(targetX, y);
+      moveTo(targetX, y); // even in place: a drag ends here, and its places were not remembered
       return;
     }
     const start = Date.now();
@@ -252,7 +257,7 @@ function createBubble({
       fanCount = items.length + fixed;
       l = applyBounds();
     }
-    if (!panelFocused) shield.show(screen.getDisplayMatching(bounds()).bounds);
+    if (!panelFocused) shield.show();
     // 'in' plays the deploy; 'update' just swaps the contents (used by the periodic refresh).
     send(CHANNELS.BUBBLE_FAN, {
       animate: animate ? 'in' : 'update',
@@ -264,6 +269,8 @@ function createBubble({
   // While the mouse button is down the cursor is sampled and the disc moved under it; what a
   // sample means is lib/drag.
   let drag = null; // lib/drag state while pressed
+  let home = null; // where the disc was when it was pressed
+  let away = false; // put away with the ✕: hidden on purpose, until comeBack
   let dragTimer = null;
   let dragState = 'idle'; // what the ✕ target was last told
   function endDrag() {
@@ -291,6 +298,7 @@ function createBubble({
       onClose('disc');
     }
     const pressedAt = screen.getCursorScreenPoint();
+    home = { ...anchor };
     drag = dragLib.press({ cursor: pressedAt, anchor, expanded: wasExpanded });
     dragTimer = setInterval(() => {
       const cursor = screen.getCursorScreenPoint();
@@ -306,13 +314,30 @@ function createBubble({
       });
       drag = step.drag;
       if (step.becameDrag && dismiss) dismiss.show(bounds()); // first real movement: reveal the ✕ target
-      if (step.position) moveTo(step.position.x, step.position.y);
+      if (step.position) moveTo(step.position.x, step.position.y, false);
       // The target arms once the disc has rested on it: 'arming' while it waits, then 'armed'.
       const state = !drag.hot ? 'idle' : dragLib.armed(drag, now) ? 'armed' : 'arming';
       if (state !== dragState && dismiss) dismiss.setHot(state);
       dragState = state;
     }, tickAt(pressedAt));
   });
+
+  // Off the screen, and back where it was before the drag for when it returns.
+  function putAside() {
+    away = true;
+    win.hide();
+    Object.assign(anchor, home);
+    applyBounds();
+    onDismiss();
+  }
+  // Whether it was away.
+  function comeBack() {
+    if (!away || win.isDestroyed()) return false;
+    away = false;
+    win.showInactive();
+    applyBounds();
+    return true;
+  }
 
   ipc.on(CHANNELS.BUBBLE_DRAG_END, () => {
     if (!drag) return;
@@ -322,7 +347,7 @@ function createBubble({
     });
     endDrag();
     if (dismiss) dismiss.hide();
-    if (outcome === 'dismiss') onDismiss();
+    if (outcome === 'dismiss') putAside();
     else if (outcome === 'snap')
       animateTo(snapToEdge(bounds(), area()).x); // rest against the nearer edge
     else if (outcome === 'click') onClick();
@@ -334,7 +359,14 @@ function createBubble({
   ipc.on(CHANNELS.BUBBLE_PIN_TOGGLE, (href) => {
     if (isThreadHref(href)) onPinToggle(href);
   });
-  ipc.on(CHANNELS.BUBBLE_CONTEXT_MENU, () => onContextMenu());
+  // The menu takes the release a press under way was waiting for.
+  ipc.on(CHANNELS.BUBBLE_CONTEXT_MENU, () => {
+    const dragged = drag && drag.moved;
+    endDrag();
+    if (dismiss) dismiss.hide();
+    if (dragged) animateTo(snapToEdge(bounds(), area()).x);
+    onContextMenu();
+  });
   // The stack stays open after picking a chat — or the inbox — so the next conversation is
   // one click away; the panel opens beyond the banners.
   ipc.on(CHANNELS.BUBBLE_OPEN_CHAT, (href) => {
@@ -367,7 +399,9 @@ function createBubble({
     const at = clampToArea(bounds(), screen.getDisplayNearestPoint(anchor).workArea);
     if (at.x !== anchor.x || at.y !== anchor.y) moveTo(at.x, at.y);
     else applyBounds();
+    if (shield.isVisible()) shield.show(); // over the displays there are now
   };
+  screen.on('display-added', reclamp);
   screen.on('display-removed', reclamp);
   screen.on('display-metrics-changed', reclamp);
 
@@ -380,7 +414,7 @@ function createBubble({
     let timer;
     const page = await Promise.race([
       win.webContents.executeJavaScript(PAGE_PROBE).catch(() => null),
-      new Promise((resolve) => (timer = setTimeout(resolve, PAGE_ANSWER_MS, 'no answer'))),
+      new Promise((resolve) => (timer = setTimeout(resolve, PAGE_ANSWER_MS, NO_ANSWER))),
     ]).finally(() => clearTimeout(timer));
     return {
       visible: win.isVisible(),
@@ -391,11 +425,15 @@ function createBubble({
     };
   }
   // Not showing: say what was found, and put it back — whatever the cause, the bubble is not
-  // left gone until a relaunch.
+  // left gone until a relaunch. A page that does not answer is let pass once (a Mac just awake
+  // is slow to), and is a dead one the second time.
+  let unanswered = 0;
   async function check() {
-    if (win.isDestroyed()) return;
+    if (win.isDestroyed() || away) return;
     const state = await snapshot();
-    if (state.visible && discInside(state.page)) return;
+    unanswered = answered(state.page) ? 0 : unanswered + 1;
+    if (state.visible && discInside(state.page) && unanswered < 2) return;
+    unanswered = 0;
     log.warn('bubble not showing', state);
     await recover('check');
   }
@@ -403,9 +441,58 @@ function createBubble({
   if (checkTimer.unref) checkTimer.unref();
   win.on('closed', () => clearInterval(checkTimer));
 
+  // A dead page is a blank window: load it again, folded, with nothing of the old one's pending.
+  // The new document asks for the rest (the state handshake). Crashes in a row are spaced out.
+  let crashes = 0;
+  let crashedAt = -Infinity;
+  let killing = false; // a hung page being put down to be replaced: no crash to back off from
+  win.webContents.on('render-process-gone', (_event, details) => {
+    if (details.reason === 'clean-exit' || win.isDestroyed()) return;
+    endDrag();
+    if (dismiss) dismiss.hide();
+    collapse(true);
+    bannerExtra = 0;
+    replying = false;
+    win.setFocusable(false);
+    win.setIgnoreMouseEvents(true, { forward: true });
+    applyBounds();
+    const now = Date.now();
+    crashes = now - crashedAt > CALM_MS ? 0 : crashes + 1;
+    crashedAt = now;
+    setTimeout(
+      () => {
+        if (!win.isDestroyed()) win.webContents.reload();
+      },
+      killing || crashes < 2 ? 0 : errorRetryDelay(crashes - 2),
+    );
+  });
+  // Settles once the new document is up (or has had its time).
+  function revivePage(page) {
+    if (answered(page)) return Promise.resolve();
+    const wc = win.webContents;
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        wc.removeListener('did-finish-load', done);
+        killing = false;
+        resolve();
+      };
+      const timer = setTimeout(done, PAGE_ANSWER_MS);
+      wc.on('did-finish-load', done);
+      // A page that hangs cannot be reloaded until its process is gone; the handler above does it.
+      if (page === NO_ANSWER && !wc.isCrashed()) {
+        killing = true;
+        wc.forcefullyCrashRenderer();
+      } else wc.reload();
+    });
+  }
+
   async function recover(by) {
     if (win.isDestroyed()) return;
+    away = false;
     const before = await snapshot();
+    await revivePage(before.page);
+    if (win.isDestroyed()) return;
     // Onto the desktop in front (joining every Space for a moment does that), then the setting.
     joinAllSpaces(win, true, caps);
     joinAllSpaces(win, over, caps);
@@ -420,13 +507,15 @@ function createBubble({
     win,
     check,
     recover,
+    isAway: () => away,
+    comeBack,
     expand,
     collapse,
     isExpanded: () => expanded,
     setPanelFocused(on) {
       panelFocused = on;
       if (on) shield.hide();
-      else if (expanded) shield.show(screen.getDisplayMatching(bounds()).bounds);
+      else if (expanded) shield.show();
     },
     // The mark the disc shows, with its count.
     setPlatform: (state) => {
@@ -451,7 +540,8 @@ function createBubble({
     },
     // A message just arrived for `item`: unroll its banner out of the disc for a moment.
     landed: (item) => send(CHANNELS.BUBBLE_LANDED, item),
-    replyResult: (ok) => send(CHANNELS.BUBBLE_REPLY_RESULT, Boolean(ok)),
+    // 'sent', 'inserted' or 'failed' (scrape.deliverReply).
+    replyResult: (outcome) => send(CHANNELS.BUBBLE_REPLY_RESULT, outcome),
     // Whether the disc (and the shield beneath an open stack) float over full-screen apps.
     setOverFullscreen: (on) => {
       over = on;

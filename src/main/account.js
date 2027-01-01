@@ -48,7 +48,10 @@ function createAccount({
       status = s;
       onStatus(s);
     },
-    onShown,
+    onShown: () => {
+      onShown();
+      refreshShowing();
+    },
     // Put away by a click elsewhere (close-on-click-away on): its chat is remembered.
     onBlurred: () => {
       close();
@@ -64,7 +67,7 @@ function createAccount({
     onPin: (row) => {
       if (!row || typeof row !== 'object') return;
       if (platformOfHref(row.href) === site.id && typeof row.name === 'string')
-        onPin({ href: row.href, name: row.name, avatarUrl: row.avatarUrl || null });
+        onPin(chatsLib.pinOf(row));
     },
   });
 
@@ -81,7 +84,7 @@ function createAccount({
       onList = new URL(url).pathname === '/';
     } catch (e) {}
     const opening = typeof panel.isOpening === 'function' && panel.isOpening();
-    if (onList && !opening && panel.isVisible() && chats.activeHref) {
+    if (onList && !opening && panel.isShowing() && chats.activeHref) {
       chats = chatsLib.openChat(chats, null);
       showing = null;
       syncPin();
@@ -95,8 +98,9 @@ function createAccount({
   // active one (its head in the stack, ringed). An open staged by the app lands on what it
   // asked for and changes nothing.
   async function refreshShowing() {
-    if (!panel.isVisible()) return;
+    if (!panel.isShowing()) return; // staged out of sight does not count
     const next = await panel.readShowing().catch(() => null);
+    if (!panel.isShowing()) return; // put away while the page was asked
     const before = showing;
     showing = next;
     const href = next ? next.href : null;
@@ -106,6 +110,14 @@ function createAccount({
     if (changed) onChanged({ displayChanged: false });
   }
 
+  // A chat with its picture, or the two faces of a group that has none.
+  async function withPictures(ses, it) {
+    const [avatar, avatar2] = await Promise.all([
+      fetchAvatar(ses, it.avatarUrl),
+      it.avatarUrl2 ? fetchAvatar(ses, it.avatarUrl2) : null,
+    ]);
+    return { ...it, avatar, ...(avatar2 ? { avatar2 } : {}) };
+  }
   const stamp = (item) => ({ ...item, platform: site.id });
   const ownPins = () => settings().pins.filter((p) => platformOfHref(p.href) === site.id);
   const otherPins = () => settings().pins.filter((p) => platformOfHref(p.href) !== site.id);
@@ -137,11 +149,9 @@ function createAccount({
       }
       if (!rows) return; // the list is scrolled: keep what we last knew rather than read the wrong rows
       const ses = panel.session();
-      const next = await Promise.all(
-        rows.map(async (r) => ({ ...r, avatar: await fetchAvatar(ses, r.avatarUrl) })),
-      );
+      const next = await Promise.all(rows.map((r) => withPictures(ses, r)));
       const result = chatsLib.reduceRecent(chats, next, {
-        visible: panel.isVisible(),
+        visible: panel.isShowing(),
         now: Date.now(),
       });
       chats = result.state;
@@ -173,7 +183,7 @@ function createAccount({
     const ses = panel.session();
     return Promise.all(
       mergeHeads(ownPins(), chats.recent).map(async (it) =>
-        stamp('avatar' in it ? it : { ...it, avatar: await fetchAvatar(ses, it.avatarUrl) }),
+        stamp('avatar' in it ? it : await withPictures(ses, it)),
       ),
     );
   }
